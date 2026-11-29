@@ -74,6 +74,9 @@ export interface AccountConfigurationDto {
   intradayMaxOrderValue?: number;
   intradayDailyLossLimit?: number;
   intradayMaxPositions?: number;
+  intradayFoOnly?: boolean;
+  intradayMinPrice?: number;
+  intradayTimeWindowEnabled?: boolean;
   deliveryMinVolume?: number;
   deliveryStopLossPercent?: number;
   deliveryTargetPercent?: number;

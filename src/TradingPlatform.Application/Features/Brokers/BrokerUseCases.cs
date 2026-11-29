@@ -678,7 +678,10 @@ public class GetTradingAccountsHandler(
                     c.DeliveryMaxCapitalAllocation,
                     c.DeliveryMaxOrderValue,
                     c.DeliveryDailyLossLimit,
-                    c.DeliveryMaxPositions
+                    c.DeliveryMaxPositions,
+                    c.IntradayFoOnly,
+                    c.IntradayMinPrice,
+                    c.IntradayTimeWindowEnabled
                 );
             }
 
@@ -756,6 +759,9 @@ public class UpdateAccountConfigurationHandler(ITradingDbContext dbContext) : IR
         if (req.DeliveryMaxOrderValue.HasValue) c.DeliveryMaxOrderValue = req.DeliveryMaxOrderValue.Value;
         if (req.DeliveryDailyLossLimit.HasValue) c.DeliveryDailyLossLimit = req.DeliveryDailyLossLimit.Value;
         if (req.DeliveryMaxPositions.HasValue) c.DeliveryMaxPositions = req.DeliveryMaxPositions.Value;
+        if (req.IntradayFoOnly.HasValue) c.IntradayFoOnly = req.IntradayFoOnly.Value;
+        if (req.IntradayMinPrice.HasValue) c.IntradayMinPrice = req.IntradayMinPrice.Value;
+        if (req.IntradayTimeWindowEnabled.HasValue) c.IntradayTimeWindowEnabled = req.IntradayTimeWindowEnabled.Value;
 
         if (account.Configuration == null)
         {
@@ -793,7 +799,10 @@ public class UpdateAccountConfigurationHandler(ITradingDbContext dbContext) : IR
             c.DeliveryMaxCapitalAllocation,
             c.DeliveryMaxOrderValue,
             c.DeliveryDailyLossLimit,
-            c.DeliveryMaxPositions
+            c.DeliveryMaxPositions,
+            c.IntradayFoOnly,
+            c.IntradayMinPrice,
+            c.IntradayTimeWindowEnabled
         );
     }
 }

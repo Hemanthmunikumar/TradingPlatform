@@ -224,12 +224,19 @@ def main():
     parser.add_argument("--min-gain", type=float, default=1.0, help="Minimum percentage gain (default: 1.0)")
     parser.add_argument("--max-gain", type=float, default=2.5, help="Maximum percentage gain (default: 2.5)")
     parser.add_argument("--min-volume", type=int, default=20000, help="Minimum volume threshold (default: 20000)")
+    parser.add_argument("--min-price", type=float, default=0.0, help="Minimum equity spot price in INR (default: 0)")
+    parser.add_argument("--fo-only", action="store_true", default=False, help="Restrict scan to NSE F&O universe")
     parser.add_argument("--symbols", type=str, default="", help="Comma-separated symbols to scan")
     parser.add_argument("--json", action="store_true", default=True, help="Output JSON")
     parser.add_argument("--mock-fallback", action="store_true", default=True, help="Include mock fallback if off-market")
 
     args = parser.parse_args()
-    target_symbols = [s.strip().upper() for s in args.symbols.split(",") if s.strip()] if args.symbols else load_fo_universe(limit=30)
+    fo_universe = load_fo_universe(limit=60)
+    if args.symbols:
+        requested = [s.strip().upper() for s in args.symbols.split(",") if s.strip()]
+        target_symbols = [s for s in requested if not args.fo_only or s in set(fo_universe)] or requested
+    else:
+        target_symbols = fo_universe
     quotes, bars_map = fetch_yahoo_quotes(target_symbols)
 
     hits = []
@@ -257,6 +264,8 @@ def main():
             }
 
         price = q["price"]
+        if args.min_price > 0 and price < args.min_price:
+            continue
         prev_close = q["prev_close"]
         gain_percent = q["change_percent"]
         if gain_percent == 0.0 and prev_close > 0:

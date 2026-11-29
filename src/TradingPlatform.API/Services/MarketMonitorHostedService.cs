@@ -121,9 +121,29 @@ public class MarketMonitorHostedService(
                 if (activeAccount == null || (activeAccount.Configuration?.KillSwitchActive ?? false))
                     continue;
 
+                // Optional Time-of-Day Momentum Window Gate (09:30-11:15 & 13:45-14:45 IST)
+                var timeWindowEnabled = activeAccount.Configuration?.IntradayTimeWindowEnabled ?? true;
+                if (timeWindowEnabled)
+                {
+                    var inMorning = time >= new TimeOnly(9, 30) && time <= new TimeOnly(11, 15);
+                    var inAfternoon = time >= new TimeOnly(13, 45) && time <= new TimeOnly(14, 45);
+                    if (!inMorning && !inAfternoon)
+                        continue;
+                }
+
+                // Always-on NIFTY 50 Market-Regime Gate for Intraday longs
+                var niftyRegime = await scanner.GetNiftyRegimeAsync(stoppingToken);
+                if (!niftyRegime.AllowIntradayLongs)
+                {
+                    logger.LogInformation("MarketMonitor paused Intraday longs: {Summary}", niftyRegime.Summary);
+                    continue;
+                }
+
                 var minVol = activeAccount.Configuration?.IntradayMinVolume > 0
                     ? activeAccount.Configuration.IntradayMinVolume
                     : 20000;
+                var minPrice = activeAccount.Configuration?.IntradayMinPrice ?? 300m;
+                var foOnly = activeAccount.Configuration?.IntradayFoOnly ?? true;
                 var duration = activeAccount.Configuration?.ApprovalDurationSeconds > 0
                     ? activeAccount.Configuration.ApprovalDurationSeconds
                     : 60;
@@ -137,7 +157,7 @@ public class MarketMonitorHostedService(
                 var slFactor = 1m - (slPct / 100m);
                 var tgtFactor = 1m + (tgtPct / 100m);
 
-                var scan = await scanner.ScanPreMarket21EmaAsync(1.0m, 2.5m, minVol, null, stoppingToken);
+                var scan = await scanner.ScanPreMarket21EmaAsync(1.0m, 2.5m, minVol, null, stoppingToken, minPrice, foOnly);
                 foreach (var sig in scan.Signals.Where(s => s.Status == "ACTIVE_BUY_AT_21EMA"))
                 {
                     var key = $"{today:yyyyMMdd}:EMA21:{sig.Symbol}";
@@ -161,9 +181,19 @@ public class MarketMonitorHostedService(
                         continue;
                     }
 
+                    // Stage 5: Native Option Chain OI/PCR/Greeks Gate
+                    var oc = await scanner.GetOptionChainGreeksAsync(sig.Symbol, sig.SpotPrice, stoppingToken);
+                    if (oc.HasResistanceWall)
+                    {
+                        _alertedToday.Add(key);
+                        logger.LogWarning("MarketMonitor skipped {Symbol}: heavy Call OI wall at ₹{Wall} near spot ₹{Spot}", sig.Symbol, oc.CallOiWall, sig.SpotPrice);
+                        continue;
+                    }
+
                     _alertedToday.Add(key);
                     var topHeadline = news.Items.FirstOrDefault()?.Title;
                     var newsTag = !string.IsNullOrWhiteSpace(topHeadline) ? $" | News: {topHeadline}" : $" | News: {sig.NewsSentiment}";
+                    var ocTag = oc.Pcr.HasValue ? $" | PCR: {oc.Pcr:F2}, Δ: {oc.Delta:F2}" : $" | ATM Δ: {oc.Delta:F2}";
                     var entryTag = string.Equals(entryCheck.Status, "triggered", StringComparison.OrdinalIgnoreCase)
                         ? "5m Candle Confirmed"
                         : "21-EMA Pullback";
@@ -198,7 +228,7 @@ public class MarketMonitorHostedService(
                         StopLoss: slPrice,
                         Target: tgtPrice,
                         RiskAmount: Math.Round(Math.Abs(sig.SpotPrice - slPrice) * 10m, 2),
-                        Reason: $"Live NSE Monitor ({entryTag}): {sig.Symbol} (+{sig.GainPercent}%) near 21-EMA (₹{sig.Ema21}). ATM: {sig.SuggestedAtmOption}{newsTag}",
+                        Reason: $"Live NSE Monitor ({entryTag}): {sig.Symbol} (+{sig.GainPercent}%) near 21-EMA (₹{sig.Ema21}). ATM: {sig.SuggestedAtmOption}{ocTag}{newsTag}",
                         ApprovalDurationSeconds: duration
                     ), stoppingToken);
 
@@ -209,7 +239,7 @@ public class MarketMonitorHostedService(
                 // Also scan 15-min ORB Breakouts between 09:30 and 14:45 IST using all skills
                 if (time >= new TimeOnly(9, 30) && time <= new TimeOnly(14, 45))
                 {
-                    var orbHits = await scanner.ScanOrbBreakoutsAsync(null, 20, 50000000, stoppingToken);
+                    var orbHits = await scanner.ScanOrbBreakoutsAsync(null, (int)Math.Max(20, minPrice), 50000000, stoppingToken);
                     foreach (var hit in orbHits.Where(h => !h.NearUpperCircuit && h.Setups.Count > 0))
                     {
                         var orbKey = $"{today:yyyyMMdd}:ORB:{hit.Symbol}";

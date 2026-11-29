@@ -110,6 +110,19 @@ namespace TradingPlatform.Infrastructure.Persistence.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("intraday_min_volume");
 
+                    b.Property<bool>("IntradayFoOnly")
+                        .HasColumnType("boolean")
+                        .HasColumnName("intraday_fo_only");
+
+                    b.Property<decimal>("IntradayMinPrice")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasColumnName("intraday_min_price");
+
+                    b.Property<bool>("IntradayTimeWindowEnabled")
+                        .HasColumnType("boolean")
+                        .HasColumnName("intraday_time_window_enabled");
+
                     b.Property<TimeOnly>("IntradaySquareOffTime")
                         .HasColumnType("time without time zone")
                         .HasColumnName("intraday_square_off_time");

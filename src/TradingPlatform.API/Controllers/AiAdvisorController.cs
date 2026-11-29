@@ -406,10 +406,12 @@ public class AiAdvisorController(
         [FromQuery] string? symbols = null,
         CancellationToken ct = default)
     {
-        // Load volume, SL%, and Target% from the active enabled account configuration
+        // Load volume, SL%, Target%, MinPrice, and FoOnly from the active enabled account configuration
         long effectiveVolume = minVolume ?? 20000;
         decimal slPct = 2.5m;
         decimal tgtPct = 10.0m;
+        decimal minPrice = 300m;
+        bool foOnly = true;
 
         var activeAccount = await GetActiveAccountForCurrentUserAsync(ct);
         if (activeAccount?.Configuration != null)
@@ -426,9 +428,11 @@ public class AiAdvisorController(
             {
                 tgtPct = activeAccount.Configuration.IntradayTargetPercent;
             }
+            minPrice = activeAccount.Configuration.IntradayMinPrice;
+            foOnly = activeAccount.Configuration.IntradayFoOnly;
         }
 
-        var raw = await indiaDayTraderService.ScanPreMarket21EmaAsync(minGain, maxGain, effectiveVolume, symbols, ct);
+        var raw = await indiaDayTraderService.ScanPreMarket21EmaAsync(minGain, maxGain, effectiveVolume, symbols, ct, minPrice, foOnly);
         var slFactor = 1m - (slPct / 100m);
         var tgtFactor = 1m + (tgtPct / 100m);
 
@@ -479,14 +483,17 @@ public class AiAdvisorController(
     [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<IndiaOrbHitDto>>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetOrbBreakouts([FromQuery] string? symbols = null, CancellationToken ct = default)
     {
-        var raw = await indiaDayTraderService.ScanOrbBreakoutsAsync(symbols, ct: ct);
+        var activeAccount = await GetActiveAccountForCurrentUserAsync(ct);
+        var minPrice = activeAccount?.Configuration?.IntradayMinPrice > 0
+            ? (int)activeAccount.Configuration.IntradayMinPrice
+            : 300;
+        var raw = await indiaDayTraderService.ScanOrbBreakoutsAsync(symbols, minPrice: minPrice, ct: ct);
         var defaultMarketUtc = GetLastNseMarketTimestampUtc();
         var triggeredToday = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
 
         var istZone = TimeZoneInfo.FindSystemTimeZoneById(
             OperatingSystem.IsWindows() ? "India Standard Time" : "Asia/Kolkata");
         var istNow = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, istZone);
-        var activeAccount = await GetActiveAccountForCurrentUserAsync(ct);
 
         if (activeAccount != null && istNow.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday))
         {
@@ -592,6 +599,25 @@ public class AiAdvisorController(
 
         var result = await indiaDayTraderService.RunTimeMachineAsync(symbol, entry, stop, target, entryTime, ct);
         return Ok(ApiResponse<IndiaTimeMachineDto>.Ok(result, $"60-session replay complete for {result.Symbol}"));
+    }
+
+    [HttpGet("skills/nifty-regime")]
+    [ProducesResponseType(typeof(ApiResponse<NiftyRegimeDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetNiftyRegime(CancellationToken ct = default)
+    {
+        var result = await indiaDayTraderService.GetNiftyRegimeAsync(ct);
+        return Ok(ApiResponse<NiftyRegimeDto>.Ok(result, $"NIFTY 50 Regime: {result.Regime}"));
+    }
+
+    [HttpGet("skills/option-chain")]
+    [ProducesResponseType(typeof(ApiResponse<OptionChainGreeksDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetOptionChain([FromQuery] string symbol, [FromQuery] decimal spot = 0m, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(symbol))
+            return BadRequest(ApiResponse<OptionChainGreeksDto>.Fail("Symbol is required"));
+
+        var result = await indiaDayTraderService.GetOptionChainGreeksAsync(symbol, spot, ct);
+        return Ok(ApiResponse<OptionChainGreeksDto>.Ok(result, $"Option Chain & Greeks analyzed for {result.Symbol}"));
     }
 
     [HttpPost("trigger-premarket-order")]

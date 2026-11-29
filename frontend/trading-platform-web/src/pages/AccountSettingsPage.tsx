@@ -49,6 +49,9 @@ export const AccountSettingsPage: React.FC = () => {
     intradayMaxOrderValue: 50000,
     intradayDailyLossLimit: 10000,
     intradayMaxPositions: 5,
+    intradayFoOnly: true,
+    intradayMinPrice: 300,
+    intradayTimeWindowEnabled: true,
     deliveryMinVolume: 50000,
     deliveryStopLossPercent: 4.0,
     deliveryTargetPercent: 10.0,
@@ -88,6 +91,9 @@ export const AccountSettingsPage: React.FC = () => {
               intradayMaxOrderValue: c.intradayMaxOrderValue ?? 50000,
               intradayDailyLossLimit: c.intradayDailyLossLimit ?? 10000,
               intradayMaxPositions: c.intradayMaxPositions ?? 5,
+              intradayFoOnly: c.intradayFoOnly ?? true,
+              intradayMinPrice: c.intradayMinPrice ?? 300,
+              intradayTimeWindowEnabled: c.intradayTimeWindowEnabled ?? true,
               deliveryMinVolume: c.deliveryMinVolume ?? 50000,
               deliveryStopLossPercent: c.deliveryStopLossPercent ?? 4.0,
               deliveryTargetPercent: c.deliveryTargetPercent ?? 10.0,
@@ -126,6 +132,9 @@ export const AccountSettingsPage: React.FC = () => {
         intradayMaxOrderValue: c.intradayMaxOrderValue ?? 50000,
         intradayDailyLossLimit: c.intradayDailyLossLimit ?? 10000,
         intradayMaxPositions: c.intradayMaxPositions ?? 5,
+        intradayFoOnly: c.intradayFoOnly ?? true,
+        intradayMinPrice: c.intradayMinPrice ?? 300,
+        intradayTimeWindowEnabled: c.intradayTimeWindowEnabled ?? true,
         deliveryMinVolume: c.deliveryMinVolume ?? 50000,
         deliveryStopLossPercent: c.deliveryStopLossPercent ?? 4.0,
         deliveryTargetPercent: c.deliveryTargetPercent ?? 10.0,
@@ -190,6 +199,9 @@ export const AccountSettingsPage: React.FC = () => {
           intradayMaxOrderValue: d.intradayMaxOrderValue ?? 50000,
           intradayDailyLossLimit: d.intradayDailyLossLimit ?? 10000,
           intradayMaxPositions: d.intradayMaxPositions ?? 5,
+          intradayFoOnly: d.intradayFoOnly ?? true,
+          intradayMinPrice: d.intradayMinPrice ?? 300,
+          intradayTimeWindowEnabled: d.intradayTimeWindowEnabled ?? true,
           deliveryMinVolume: d.deliveryMinVolume ?? 50000,
           deliveryStopLossPercent: d.deliveryStopLossPercent ?? 4.0,
           deliveryTargetPercent: d.deliveryTargetPercent ?? 10.0,
@@ -523,6 +535,61 @@ export const AccountSettingsPage: React.FC = () => {
                 placeholder="5"
               />
               <p className="text-[11px] text-slate-400 mt-1">Max active intraday trades</p>
+            </div>
+
+            {/* 8. Min Equity Spot Price (₹) */}
+            <div>
+              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-300 mb-1">
+                8) Min Equity Spot Price (₹)
+              </label>
+              <input
+                type="number"
+                min={0}
+                step="any"
+                value={config.intradayMinPrice ?? 300}
+                onChange={(e) => setConfig({ ...config, intradayMinPrice: e.target.value === '' ? 0 : Number(e.target.value) })}
+                className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500 font-mono"
+                placeholder="300"
+              />
+              <p className="text-[11px] text-slate-400 mt-1">Only scan stocks trading above ₹{config.intradayMinPrice ?? 300} (0 = no limit)</p>
+            </div>
+
+            {/* 9. F&O Stocks Only Toggle */}
+            <div className="flex items-center justify-between p-3 rounded-lg bg-slate-950/70 border border-slate-800">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wider text-slate-200">F&amp;O Stocks Only</p>
+                <p className="text-[11px] text-slate-400 mt-0.5">Restrict intraday scans to liquid NSE F&amp;O stocks</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfig({ ...config, intradayFoOnly: !(config.intradayFoOnly ?? true) })}
+                className={`px-3 py-1.5 rounded-full text-xs font-bold transition ${
+                  (config.intradayFoOnly ?? true)
+                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                    : 'bg-slate-800 text-slate-400 border border-slate-700'
+                }`}
+              >
+                {(config.intradayFoOnly ?? true) ? 'ON' : 'OFF'}
+              </button>
+            </div>
+
+            {/* 10. Momentum Time-of-Day Filter Toggle */}
+            <div className="flex items-center justify-between p-3 rounded-lg bg-slate-950/70 border border-slate-800">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wider text-slate-200">Momentum Time Window</p>
+                <p className="text-[11px] text-slate-400 mt-0.5">Only alert 09:30–11:15 &amp; 13:45–14:45 IST (skip lunch chop)</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfig({ ...config, intradayTimeWindowEnabled: !(config.intradayTimeWindowEnabled ?? true) })}
+                className={`px-3 py-1.5 rounded-full text-xs font-bold transition ${
+                  (config.intradayTimeWindowEnabled ?? true)
+                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                    : 'bg-slate-800 text-slate-400 border border-slate-700'
+                }`}
+              >
+                {(config.intradayTimeWindowEnabled ?? true) ? 'ON' : 'OFF'}
+              </button>
             </div>
           </div>
         </div>

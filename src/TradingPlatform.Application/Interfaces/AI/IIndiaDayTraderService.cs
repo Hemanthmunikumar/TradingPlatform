@@ -137,6 +137,35 @@ public record IndiaTimeMachineDto(
     string Verdict
 );
 
+public record NiftyRegimeDto(
+    string Symbol,
+    decimal Price,
+    decimal PrevClose,
+    decimal ChangePercent,
+    decimal Ema21,
+    string Regime, // BULLISH, NEUTRAL, BEARISH
+    bool AllowIntradayLongs,
+    string Summary,
+    DateTime Timestamp
+);
+
+public record OptionChainGreeksDto(
+    string Symbol,
+    decimal SpotPrice,
+    decimal AtmStrike,
+    decimal? Pcr,
+    decimal? CallOiWall,
+    decimal? PutOiWall,
+    decimal? MaxPain,
+    decimal IvPercent,
+    decimal Delta,
+    decimal ThetaPerDay,
+    decimal Vega,
+    bool HasResistanceWall,
+    string Source,
+    DateTime Timestamp
+);
+
 public interface IIndiaDayTraderService
 {
     Task<PreMarketScanResponse> ScanPreMarket21EmaAsync(
@@ -144,7 +173,9 @@ public interface IIndiaDayTraderService
         decimal maxGain = 2.5m,
         long minVolume = 20000,
         string? symbols = null,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        decimal minPrice = 0m,
+        bool foOnly = false);
 
     Task<IReadOnlyList<IndiaOrbHitDto>> ScanOrbBreakoutsAsync(
         string? symbols = null,
@@ -179,5 +210,12 @@ public interface IIndiaDayTraderService
         decimal stop,
         decimal target,
         string? entryTime = null,
+        CancellationToken ct = default);
+
+    Task<NiftyRegimeDto> GetNiftyRegimeAsync(CancellationToken ct = default);
+
+    Task<OptionChainGreeksDto> GetOptionChainGreeksAsync(
+        string symbol,
+        decimal spotPrice = 0m,
         CancellationToken ct = default);
 }

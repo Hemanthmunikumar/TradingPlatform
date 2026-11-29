@@ -100,7 +100,10 @@ public record AccountConfigurationDto(
     decimal DeliveryMaxCapitalAllocation = 500000m,
     decimal DeliveryMaxOrderValue = 100000m,
     decimal DeliveryDailyLossLimit = 20000m,
-    int DeliveryMaxPositions = 10
+    int DeliveryMaxPositions = 10,
+    bool IntradayFoOnly = true,
+    decimal IntradayMinPrice = 300m,
+    bool IntradayTimeWindowEnabled = true
 );
 
 public record UpdateAccountConfigurationRequest(
@@ -129,5 +132,8 @@ public record UpdateAccountConfigurationRequest(
     decimal? DeliveryMaxCapitalAllocation = null,
     decimal? DeliveryMaxOrderValue = null,
     decimal? DeliveryDailyLossLimit = null,
-    int? DeliveryMaxPositions = null
+    int? DeliveryMaxPositions = null,
+    bool? IntradayFoOnly = null,
+    decimal? IntradayMinPrice = null,
+    bool? IntradayTimeWindowEnabled = null
 );

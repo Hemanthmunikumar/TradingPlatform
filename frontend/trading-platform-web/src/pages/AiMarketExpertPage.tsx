@@ -81,6 +81,7 @@ export const AiMarketExpertPage: React.FC = () => {
   const [lastScannedAt, setLastScannedAt] = useState<string>(new Date().toISOString());
   const [slPercent, setSlPercent] = useState<number>(2.5);
   const [tgtPercent, setTgtPercent] = useState<number>(10.0);
+  const [niftyRegime, setNiftyRegime] = useState<any>(null);
 
   const formatIstTimestamp = (iso?: string) => {
     const dt = iso ? new Date(iso) : new Date();
@@ -104,6 +105,7 @@ export const AiMarketExpertPage: React.FC = () => {
     analyst?: any;
     entry?: any;
     timemachine?: any;
+    optionChain?: any;
   } | null>(null);
 
   const handleInspectSkills = async (symbol: string, entry: number, stop: number, target: number, level?: number) => {
@@ -111,17 +113,19 @@ export const AiMarketExpertPage: React.FC = () => {
     setIsInspectLoading(true);
     setInspectData(null);
     try {
-      const [newsRes, analystRes, entryRes, tmRes] = await Promise.allSettled([
+      const [newsRes, analystRes, entryRes, tmRes, ocRes] = await Promise.allSettled([
         apiClient.get<ApiResponse<any>>(`/ai/skills/news?symbol=${encodeURIComponent(symbol)}&hours=48`),
         apiClient.get<ApiResponse<any>>(`/ai/skills/analyst?symbol=${encodeURIComponent(symbol)}&quarters=2`),
         apiClient.get<ApiResponse<any>>(`/ai/skills/entry-check?symbol=${encodeURIComponent(symbol)}${level ? `&level=${level}` : ''}`),
         apiClient.get<ApiResponse<any>>(`/ai/skills/timemachine?symbol=${encodeURIComponent(symbol)}&entry=${entry}&stop=${stop}&target=${target}`),
+        apiClient.get<ApiResponse<any>>(`/ai/skills/option-chain?symbol=${encodeURIComponent(symbol)}&spot=${entry}`),
       ]);
       setInspectData({
         news: newsRes.status === 'fulfilled' ? newsRes.value.data?.data : null,
         analyst: analystRes.status === 'fulfilled' ? analystRes.value.data?.data : null,
         entry: entryRes.status === 'fulfilled' ? entryRes.value.data?.data : null,
         timemachine: tmRes.status === 'fulfilled' ? tmRes.value.data?.data : null,
+        optionChain: ocRes.status === 'fulfilled' ? ocRes.value.data?.data : null,
       });
     } finally {
       setIsInspectLoading(false);
@@ -191,7 +195,7 @@ export const AiMarketExpertPage: React.FC = () => {
     setIsLoading(true);
     setSimMessage(null);
     try {
-      const [syncRes, pmRes, orbRes, insiderRes, overviewRes, watchlistRes, specialDetailsRes, accountsRes] = await Promise.all([
+      const [syncRes, pmRes, orbRes, insiderRes, overviewRes, watchlistRes, specialDetailsRes, accountsRes, niftyRes] = await Promise.all([
         apiClient.get<ApiResponse<BrokerSyncResponse>>('/ai/broker-sync'),
         apiClient.get<ApiResponse<PreMarketScanResponse>>(`/ai/skills/premarket-21ema?minGain=${minGain}&maxGain=${maxGain}&minVolume=${minVolume}`),
         apiClient.get<ApiResponse<IndiaOrbHitDto[]>>('/ai/skills/orb-breakouts'),
@@ -200,7 +204,11 @@ export const AiMarketExpertPage: React.FC = () => {
         apiClient.get<ApiResponse<string[]>>('/ai/special-monitor'),
         apiClient.get<ApiResponse<SpecialMonitorItemDto[]>>('/ai/special-monitor/details'),
         apiClient.get<ApiResponse<any[]>>('/trading-accounts'),
+        apiClient.get<ApiResponse<any>>('/ai/skills/nifty-regime').catch(() => null),
       ]);
+      if (niftyRes?.data?.success && niftyRes.data.data) {
+        setNiftyRegime(niftyRes.data.data);
+      }
 
       if (syncRes.data.success && syncRes.data.data) {
         setBrokerSyncData(syncRes.data.data);
@@ -607,6 +615,32 @@ export const AiMarketExpertPage: React.FC = () => {
           <p className="text-[11px] text-slate-500">{approvalDurationSeconds}s Rejection Window active</p>
         </div>
       </div>
+
+      {/* NIFTY 50 Market-Regime Banner */}
+      {niftyRegime && (
+        <div
+          className={`px-4 py-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
+            niftyRegime.regime === 'BULLISH'
+              ? 'bg-emerald-950/30 border-emerald-500/30 text-emerald-300'
+              : niftyRegime.regime === 'BEARISH'
+                ? 'bg-rose-950/30 border-rose-500/30 text-rose-300'
+                : 'bg-amber-950/30 border-amber-500/30 text-amber-200'
+          }`}
+        >
+          <div className="flex items-center gap-2 font-semibold">
+            <span className="px-2 py-0.5 rounded bg-slate-900/80 font-mono text-[11px] uppercase">
+              NIFTY 50: {niftyRegime.regime}
+            </span>
+            <span>
+              {niftyRegime.price > 0 ? `${niftyRegime.price.toLocaleString('en-IN')} (${niftyRegime.changePercent >= 0 ? '+' : ''}${niftyRegime.changePercent}%)` : ''}
+            </span>
+            <span className="text-slate-300 font-normal hidden sm:inline">• {niftyRegime.summary}</span>
+          </div>
+          <span className="text-[11px] opacity-90">
+            {niftyRegime.allowIntradayLongs ? '✓ Intraday Longs Allowed' : '⚠ Intraday Longs Paused (Delivery Dip Caution)'}
+          </span>
+        </div>
+      )}
 
       {/* Sleek, Non-Scrolling Segmented Navigation */}
       <div className="relative z-40 flex flex-wrap items-center justify-between gap-3 p-1.5 bg-slate-900/90 rounded-2xl border border-slate-800 shadow-md backdrop-blur-md">
@@ -1478,7 +1512,7 @@ export const AiMarketExpertPage: React.FC = () => {
                         className="flex items-center gap-1 px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 rounded-lg text-xs font-semibold transition"
                       >
                         <Search size={12} />
-                        4-Stage Check
+                        5-Stage Check
                       </button>
                       <button
                         onClick={() => handleTriggerPreMarketBuy(sig)}
@@ -1564,7 +1598,7 @@ export const AiMarketExpertPage: React.FC = () => {
                         className="flex items-center gap-1 px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 rounded-lg text-xs font-semibold transition"
                       >
                         <Search size={12} />
-                        4-Stage Check
+                        5-Stage Check
                       </button>
                       <button
                         onClick={() => handleTriggerOrbBuy(h)}
@@ -1906,10 +1940,10 @@ export const AiMarketExpertPage: React.FC = () => {
               <div>
                 <h3 className="text-lg font-bold text-white flex items-center gap-2">
                   <Sparkles size={18} className="text-sky-400" />
-                  4-Stage Skill Analysis: {inspectSymbol}
+                  5-Stage Skill &amp; Options Analysis: {inspectSymbol}
                 </h3>
                 <p className="text-xs text-slate-400">
-                  india-news • india-analyst (XBRL) • india-entry (5m) • india-timemachine (60d)
+                  india-news • india-analyst • india-entry • india-timemachine • Option Chain &amp; Greeks
                 </p>
               </div>
               <button
@@ -2020,6 +2054,37 @@ export const AiMarketExpertPage: React.FC = () => {
                   ) : (
                     <p className="text-slate-500">{inspectData?.timemachine?.verdict || 'Replay unavailable.'}</p>
                   )}
+                </div>
+
+                {/* Stage 5: Option Chain & Greeks */}
+                <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-purple-300">5. Native Option Chain &amp; Greeks</span>
+                    <span className="text-[11px] text-slate-400 font-mono">
+                      ATM {inspectData?.optionChain?.atmStrike ?? '—'} CE • {inspectData?.optionChain?.source || 'black-scholes'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-2 text-center py-1">
+                    <div className="bg-slate-900 rounded p-2">
+                      <div className="text-slate-400">PCR</div>
+                      <div className="text-white font-bold">{inspectData?.optionChain?.pcr ?? 'N/A'}</div>
+                    </div>
+                    <div className="bg-slate-900 rounded p-2">
+                      <div className="text-slate-400">Delta (Δ)</div>
+                      <div className="text-sky-400 font-bold">{inspectData?.optionChain?.delta ?? '—'}</div>
+                    </div>
+                    <div className="bg-slate-900 rounded p-2">
+                      <div className="text-slate-400">Theta / Day</div>
+                      <div className="text-rose-400 font-bold">{inspectData?.optionChain?.thetaPerDay ?? '—'}</div>
+                    </div>
+                    <div className="bg-slate-900 rounded p-2">
+                      <div className="text-slate-400">IV %</div>
+                      <div className="text-amber-300 font-bold">{inspectData?.optionChain?.ivPercent ?? '—'}%</div>
+                    </div>
+                  </div>
+                  <p className="text-slate-400">
+                    Call OI Wall: {inspectData?.optionChain?.callOiWall ? `₹${inspectData.optionChain.callOiWall}` : 'N/A'} • Put OI Support: {inspectData?.optionChain?.putOiWall ? `₹${inspectData.optionChain.putOiWall}` : 'N/A'} • Max Pain: {inspectData?.optionChain?.maxPain ? `₹${inspectData.optionChain.maxPain}` : 'N/A'}
+                  </p>
                 </div>
               </div>
             )}

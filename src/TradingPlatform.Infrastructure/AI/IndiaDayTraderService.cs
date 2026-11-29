@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using TradingPlatform.Application.Interfaces.AI;
@@ -8,6 +9,7 @@ namespace TradingPlatform.Infrastructure.AI;
 
 public class IndiaDayTraderService(
     IConfiguration configuration,
+    IMemoryCache memoryCache,
     ILogger<IndiaDayTraderService> logger) : IIndiaDayTraderService
 {
     private readonly string _skillsDirectory = ResolveSkillsDirectory();
@@ -43,10 +45,17 @@ public class IndiaDayTraderService(
         decimal maxGain = 2.5m,
         long minVolume = 20000,
         string? symbols = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        decimal minPrice = 0m,
+        bool foOnly = false)
     {
         var scriptPath = Path.Combine(_skillsDirectory, "india-scanner", "premarket_ema21.py");
-        var args = $"\"{scriptPath}\" --min-gain {minGain} --max-gain {maxGain} --min-volume {minVolume} --json --mock-fallback";
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        var args = $"\"{scriptPath}\" --min-gain {minGain.ToString(inv)} --max-gain {maxGain.ToString(inv)} --min-volume {minVolume} --min-price {minPrice.ToString(inv)} --json --mock-fallback";
+        if (foOnly)
+        {
+            args += " --fo-only";
+        }
         if (!string.IsNullOrWhiteSpace(symbols))
         {
             args += $" --symbols \"{symbols}\"";
@@ -515,6 +524,95 @@ public class IndiaDayTraderService(
         }
 
         return new IndiaTimeMachineDto(cleanSymbol, tradeDate, entry, stop, target, 0, 0, 0, 0, 0, 0, 0, 0, "Replay unavailable for this setup.");
+    }
+
+    public async Task<NiftyRegimeDto> GetNiftyRegimeAsync(CancellationToken ct = default)
+    {
+        const string cacheKey = "skills:nifty-regime";
+        if (memoryCache.TryGetValue(cacheKey, out NiftyRegimeDto? cached) && cached != null)
+            return cached;
+
+        var scriptPath = Path.Combine(_skillsDirectory, "india-scanner", "nifty_regime.py");
+        var args = $"\"{scriptPath}\" --json";
+        try
+        {
+            var (exitCode, stdout, _) = await RunPythonProcessAsync(args, ct, 15);
+            if (exitCode == 0 && !string.IsNullOrWhiteSpace(stdout))
+            {
+                using var doc = JsonDocument.Parse(stdout);
+                var r = doc.RootElement;
+                var dto = new NiftyRegimeDto(
+                    r.TryGetProperty("symbol", out var s) ? s.GetString() ?? "NIFTY 50" : "NIFTY 50",
+                    GetNullableDecimal(r, "price") ?? 0m,
+                    GetNullableDecimal(r, "prevClose") ?? 0m,
+                    GetNullableDecimal(r, "changePercent") ?? 0m,
+                    GetNullableDecimal(r, "ema21") ?? 0m,
+                    r.TryGetProperty("regime", out var reg) ? reg.GetString() ?? "NEUTRAL" : "NEUTRAL",
+                    !r.TryGetProperty("allowIntradayLongs", out var allow) || allow.GetBoolean(),
+                    r.TryGetProperty("summary", out var sum) ? sum.GetString() ?? "" : "",
+                    r.TryGetProperty("timestamp", out var ts) ? ts.GetDateTime() : DateTime.UtcNow
+                );
+                memoryCache.Set(cacheKey, dto, TimeSpan.FromMinutes(2));
+                return dto;
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "nifty_regime.py check failed");
+        }
+
+        return new NiftyRegimeDto("NIFTY 50", 0m, 0m, 0m, 0m, "NEUTRAL", true, "NIFTY regime unavailable; defaulting to Neutral.", DateTime.UtcNow);
+    }
+
+    public async Task<OptionChainGreeksDto> GetOptionChainGreeksAsync(
+        string symbol,
+        decimal spotPrice = 0m,
+        CancellationToken ct = default)
+    {
+        var cleanSymbol = SanitizeSymbol(symbol);
+        var cacheKey = $"skills:oc:{cleanSymbol}";
+        if (memoryCache.TryGetValue(cacheKey, out OptionChainGreeksDto? cached) && cached != null)
+            return cached;
+
+        var scriptPath = Path.Combine(_skillsDirectory, "india-scanner", "option_chain.py");
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        var args = spotPrice > 0
+            ? $"\"{scriptPath}\" {cleanSymbol} --spot {spotPrice.ToString(inv)} --json"
+            : $"\"{scriptPath}\" {cleanSymbol} --json";
+
+        try
+        {
+            var (exitCode, stdout, _) = await RunPythonProcessAsync(args, ct, 15);
+            if (exitCode == 0 && !string.IsNullOrWhiteSpace(stdout))
+            {
+                using var doc = JsonDocument.Parse(stdout);
+                var r = doc.RootElement;
+                var dto = new OptionChainGreeksDto(
+                    cleanSymbol,
+                    GetNullableDecimal(r, "spotPrice") ?? spotPrice,
+                    GetNullableDecimal(r, "atmStrike") ?? spotPrice,
+                    GetNullableDecimal(r, "pcr"),
+                    GetNullableDecimal(r, "callOiWall"),
+                    GetNullableDecimal(r, "putOiWall"),
+                    GetNullableDecimal(r, "maxPain"),
+                    GetNullableDecimal(r, "ivPercent") ?? 25m,
+                    GetNullableDecimal(r, "delta") ?? 0.5m,
+                    GetNullableDecimal(r, "thetaPerDay") ?? 0m,
+                    GetNullableDecimal(r, "vega") ?? 0m,
+                    r.TryGetProperty("hasResistanceWall", out var hw) && hw.GetBoolean(),
+                    r.TryGetProperty("source", out var src) ? src.GetString() ?? "black-scholes-fallback" : "black-scholes-fallback",
+                    r.TryGetProperty("timestamp", out var ts) ? ts.GetDateTime() : DateTime.UtcNow
+                );
+                memoryCache.Set(cacheKey, dto, TimeSpan.FromMinutes(2));
+                return dto;
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "option_chain.py check failed for {Symbol}", cleanSymbol);
+        }
+
+        return new OptionChainGreeksDto(cleanSymbol, spotPrice, spotPrice, null, null, null, null, 25m, 0.5m, 0m, 0m, false, "unavailable", DateTime.UtcNow);
     }
 
     private static string SanitizeSymbol(string symbol)

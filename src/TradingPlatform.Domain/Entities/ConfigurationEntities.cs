@@ -36,6 +36,9 @@ public class AccountConfiguration : BaseEntity, IMustHaveTenant
     public decimal IntradayMaxOrderValue { get; set; } = 50000m;
     public decimal IntradayDailyLossLimit { get; set; } = 10000m;
     public int IntradayMaxPositions { get; set; } = 5;
+    public bool IntradayFoOnly { get; set; } = true;
+    public decimal IntradayMinPrice { get; set; } = 300m;
+    public bool IntradayTimeWindowEnabled { get; set; } = true;
 
     // Delivery Specific Configurations
     public int DeliveryMinVolume { get; set; } = 50000;
