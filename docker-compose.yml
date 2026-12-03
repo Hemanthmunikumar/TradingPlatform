@@ -46,6 +46,8 @@ services:
       Email__EnableRealSmtp: ${ENABLE_REAL_SMTP:-false}
       AiAdvisor__GeminiApiKey: ${GEMINI_API_KEY:-}
       AiAdvisor__Model: ${GEMINI_MODEL:-gemini-2.5-flash}
+      Notification__TelegramBotToken: ${TELEGRAM_BOT_TOKEN:-}
+      Notification__TelegramChatId: ${TELEGRAM_CHAT_ID:-}
     volumes:
       - ./data/ai-config:/app/data
     ports:

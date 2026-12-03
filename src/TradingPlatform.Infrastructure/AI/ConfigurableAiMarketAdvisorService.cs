@@ -15,6 +15,7 @@ public class ConfigurableAiMarketAdvisorService(
     ITradingDbContext dbContext,
     ICurrentUserService currentUserService,
     IMarketDataService marketDataService,
+    IIndiaDayTraderService indiaDayTraderService,
     HttpClient httpClient,
     ILogger<ConfigurableAiMarketAdvisorService> logger) : IAiMarketAdvisorService
 {
@@ -246,37 +247,45 @@ public class ConfigurableAiMarketAdvisorService(
             targetSymbols.Add(pos.Instrument.TradingSymbol);
         }
 
-        // 2. Run analysis across instruments
+        // 2. Fetch real live quotes & technical indicators (EMA20, EMA50, EMA200, RSI14, VolumeRatio)
+        var liveQuotes = await indiaDayTraderService.GetLiveQuotesAsync(targetSymbols, ct);
+
+        // 3. Run analysis across instruments
         foreach (var symbol in targetSymbols)
         {
             try
             {
                 var isHolding = positionMap.TryGetValue(symbol, out var pos);
+                liveQuotes.TryGetValue(symbol, out var lq);
+
                 decimal currentPrice;
-                decimal dayChange = 0m;
-                long volume = 100000;
-                string companyName = isHolding ? (pos!.Instrument.CompanyName ?? symbol) : symbol;
+                decimal dayChange = lq?.ChangePercent ?? 0m;
+                string companyName = lq?.Name ?? (isHolding ? (pos!.Instrument.CompanyName ?? symbol) : symbol);
 
                 if (isHolding && pos!.TradingMode == Domain.Enums.TradingMode.Live && pos.CurrentPrice > 0)
                 {
                     currentPrice = pos.CurrentPrice;
                 }
+                else if (lq != null && lq.Price > 0)
+                {
+                    currentPrice = lq.Price;
+                }
+                else if (isHolding && pos!.CurrentPrice > 0)
+                {
+                    currentPrice = pos.CurrentPrice;
+                }
                 else
                 {
-                    var quote = await marketDataService.GetQuoteAsync(symbol, "NSE", ct);
-                    currentPrice = quote.LastPrice > 0 ? quote.LastPrice : (isHolding && pos!.CurrentPrice > 0 ? pos.CurrentPrice : 1500m);
-                    dayChange = quote.ChangePercent;
-                    volume = quote.Volume;
-                    companyName = quote.TradingSymbol;
+                    // Skip symbol if no real quote is available (avoid fake hardcoded prices)
+                    continue;
                 }
 
-                // Technical simulation for live scenario analysis
-                decimal ema20 = currentPrice * (1.0m - (dayChange * 0.005m));
-                decimal ema50 = currentPrice * (1.0m - (dayChange * 0.012m));
-                decimal ema200 = currentPrice * 0.94m;
-                decimal vwap = currentPrice * (1.0m + (dayChange * 0.002m));
-                decimal rsi = Math.Clamp(50m + (dayChange * 4.5m), 15m, 85m);
-                decimal volRatio = volume > 0 ? 1.35m : 1.1m;
+                decimal ema20 = lq is { Ema20: > 0 } ? lq.Ema20 : currentPrice;
+                decimal ema50 = lq is { Ema50: > 0 } ? lq.Ema50 : currentPrice;
+                decimal ema200 = lq is { Ema200: > 0 } ? lq.Ema200 : currentPrice;
+                decimal vwap = lq is { Vwap: > 0 } ? lq.Vwap : currentPrice;
+                decimal rsi = lq != null ? lq.Rsi14 : 50m;
+                decimal volRatio = lq is { VolumeRatio: > 0 } ? lq.VolumeRatio : 1.0m;
 
                 var request = new AiAnalysisRequest(
                     Symbol: symbol,

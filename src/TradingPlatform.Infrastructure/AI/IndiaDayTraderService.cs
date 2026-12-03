@@ -47,11 +47,13 @@ public class IndiaDayTraderService(
         string? symbols = null,
         CancellationToken ct = default,
         decimal minPrice = 0m,
-        bool foOnly = false)
+        bool foOnly = false,
+        bool allowMockFallback = true)
     {
         var scriptPath = Path.Combine(_skillsDirectory, "india-scanner", "premarket_ema21.py");
         var inv = System.Globalization.CultureInfo.InvariantCulture;
-        var args = $"\"{scriptPath}\" --min-gain {minGain.ToString(inv)} --max-gain {maxGain.ToString(inv)} --min-volume {minVolume} --min-price {minPrice.ToString(inv)} --json --mock-fallback";
+        var mockFlag = allowMockFallback ? "--mock-fallback" : "--no-mock-fallback";
+        var args = $"\"{scriptPath}\" --min-gain {minGain.ToString(inv)} --max-gain {maxGain.ToString(inv)} --min-volume {minVolume} --min-price {minPrice.ToString(inv)} --json {mockFlag}";
         if (foOnly)
         {
             args += " --fo-only";
@@ -122,7 +124,19 @@ public class IndiaDayTraderService(
             logger.LogError(ex, "Failed running Pre-Market 21 EMA scanner script.");
         }
 
-        // Resilient fallback signal if script cannot be executed
+        if (!allowMockFallback)
+        {
+            return new PreMarketScanResponse(
+                "Pre-Market 21-EMA Pullback Options & Equity",
+                minGain,
+                maxGain,
+                minVolume,
+                0,
+                0,
+                []);
+        }
+
+        // Resilient fallback signal if script cannot be executed (Paper/Mock only)
         return new PreMarketScanResponse(
             "Pre-Market 21-EMA Pullback Options & Equity",
             minGain,
@@ -166,21 +180,17 @@ public class IndiaDayTraderService(
         long minTurnover = 50000000,
         CancellationToken ct = default)
     {
-        var scriptPath = Path.Combine(_skillsDirectory, "india-scanner", "scan.py");
-        var args = $"\"{scriptPath}\" daily --min-price {minPrice} --min-turnover {minTurnover} --json";
+        var scriptPath = Path.Combine(_skillsDirectory, "india-scanner", "orb_15m.py");
+        var args = $"\"{scriptPath}\" --min-price {minPrice} --min-turnover {minTurnover} --json";
         if (!string.IsNullOrWhiteSpace(symbols))
         {
             args += $" --symbols \"{symbols}\"";
-        }
-        else
-        {
-            args += " --symbols \"RELIANCE,TCS,INFY,HDFCBANK,TATAMOTORS,SBIN\"";
         }
 
         var hits = new List<IndiaOrbHitDto>();
         try
         {
-            var (exitCode, stdout, stderr) = await RunPythonProcessAsync(args, ct);
+            var (exitCode, stdout, stderr) = await RunPythonProcessAsync(args, ct, 25);
             if (exitCode == 0 && !string.IsNullOrWhiteSpace(stdout))
             {
                 var doc = JsonDocument.Parse(stdout);
@@ -204,7 +214,8 @@ public class IndiaDayTraderService(
                             h.TryGetProperty("volume", out var vol) && vol.ValueKind != JsonValueKind.Null ? vol.GetInt64() : 100000,
                             h.TryGetProperty("near_upper_circuit", out var nuc) && nuc.GetBoolean(),
                             h.TryGetProperty("square_off", out var sq) ? sq.GetString() ?? "15:12" : "15:12",
-                            h.TryGetProperty("session_close", out var sc) ? sc.GetString() ?? "15:15" : "15:15"
+                            h.TryGetProperty("session_close", out var sc) ? sc.GetString() ?? "15:15" : "15:15",
+                            h.TryGetProperty("timestamp", out var ts) ? ts.GetDateTime() : null
                         ));
                     }
                 }
@@ -613,6 +624,61 @@ public class IndiaDayTraderService(
         }
 
         return new OptionChainGreeksDto(cleanSymbol, spotPrice, spotPrice, null, null, null, null, 25m, 0.5m, 0m, 0m, false, "unavailable", DateTime.UtcNow);
+    }
+
+    public async Task<IReadOnlyDictionary<string, LiveMarketQuoteDto>> GetLiveQuotesAsync(
+        IEnumerable<string> symbols,
+        CancellationToken ct = default)
+    {
+        var cleanList = symbols.Select(SanitizeSymbol).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(s => s).ToList();
+        var dict = new Dictionary<string, LiveMarketQuoteDto>(StringComparer.OrdinalIgnoreCase);
+        if (cleanList.Count == 0) return dict;
+
+        var cacheKey = $"skills:liveq:{string.Join(",", cleanList)}";
+        if (memoryCache.TryGetValue(cacheKey, out IReadOnlyDictionary<string, LiveMarketQuoteDto>? cached) && cached != null)
+            return cached;
+
+        var scriptPath = Path.Combine(_skillsDirectory, "india-scanner", "live_quotes.py");
+        var args = $"\"{scriptPath}\" --symbols \"{string.Join(",", cleanList)}\" --json";
+        try
+        {
+            var (exitCode, stdout, _) = await RunPythonProcessAsync(args, ct, 25);
+            if (exitCode == 0 && !string.IsNullOrWhiteSpace(stdout))
+            {
+                using var doc = JsonDocument.Parse(stdout);
+                if (doc.RootElement.TryGetProperty("items", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var it in arr.EnumerateArray())
+                    {
+                        var sym = it.TryGetProperty("symbol", out var s) ? s.GetString() ?? "" : "";
+                        if (string.IsNullOrWhiteSpace(sym)) continue;
+                        dict[sym] = new LiveMarketQuoteDto(
+                            sym,
+                            it.TryGetProperty("name", out var n) ? n.GetString() ?? sym : sym,
+                            GetNullableDecimal(it, "price") ?? 0m,
+                            GetNullableDecimal(it, "prevClose") ?? 0m,
+                            GetNullableDecimal(it, "changePercent") ?? 0m,
+                            GetNullableDecimal(it, "ema20") ?? 0m,
+                            GetNullableDecimal(it, "ema50") ?? 0m,
+                            GetNullableDecimal(it, "ema200") ?? 0m,
+                            GetNullableDecimal(it, "vwap") ?? 0m,
+                            GetNullableDecimal(it, "rsi14") ?? 50m,
+                            it.TryGetProperty("volume", out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt64() : 0L,
+                            GetNullableDecimal(it, "volumeRatio") ?? 1m,
+                            it.TryGetProperty("timestamp", out var ts) ? ts.GetDateTime() : DateTime.UtcNow
+                        );
+                    }
+                }
+                if (dict.Count > 0)
+                    memoryCache.Set<IReadOnlyDictionary<string, LiveMarketQuoteDto>>(cacheKey, dict, TimeSpan.FromSeconds(60));
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "live_quotes.py failed");
+        }
+
+        return dict;
     }
 
     private static string SanitizeSymbol(string symbol)

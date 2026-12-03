@@ -432,7 +432,8 @@ public class AiAdvisorController(
             foOnly = activeAccount.Configuration.IntradayFoOnly;
         }
 
-        var raw = await indiaDayTraderService.ScanPreMarket21EmaAsync(minGain, maxGain, effectiveVolume, symbols, ct, minPrice, foOnly);
+        var allowMock = activeAccount?.TradingMode != TradingMode.Live;
+        var raw = await indiaDayTraderService.ScanPreMarket21EmaAsync(minGain, maxGain, effectiveVolume, symbols, ct, minPrice, foOnly, allowMock);
         var slFactor = 1m - (slPct / 100m);
         var tgtFactor = 1m + (tgtPct / 100m);
 

@@ -18,7 +18,8 @@ public class TradeApprovalService(
     IRiskValidationService riskService,
     IOrderService orderService,
     ITradingNotificationService notificationService,
-    ILogger<TradeApprovalService> logger) : ITradeApprovalService
+    ILogger<TradeApprovalService> logger,
+    ITelegramAlertService? telegramService = null) : ITradeApprovalService
 {
     public async Task<PendingTradeApprovalDto> CreateApprovalAsync(CreateTradeApprovalRequest request, CancellationToken ct = default)
     {
@@ -68,6 +69,16 @@ public class TradeApprovalService(
 
         var dto = MapToDto(approval);
         await notificationService.PublishBuyApprovalRequestedAsync(dto, ct);
+
+        if (telegramService != null)
+        {
+            var msg = $"🔔 <b>StrikeSutra {approval.Side.ToString().ToUpperInvariant()} Alert ({duration}s)</b>\n" +
+                      $"<b>{approval.Symbol}</b> × {approval.Quantity} @ ₹{approval.IndicativePrice:F2}\n" +
+                      $"SL: ₹{approval.StopLoss:F2} | Target: ₹{approval.Target:F2}\n" +
+                      $"{approval.Reason}\n" +
+                      $"👉 Open Approvals: https://strikesutra.duckdns.org/approvals";
+            _ = Task.Run(() => telegramService.SendMessageAsync(msg, CancellationToken.None), CancellationToken.None);
+        }
 
         return dto;
     }

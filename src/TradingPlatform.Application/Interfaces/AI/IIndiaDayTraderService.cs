@@ -166,6 +166,22 @@ public record OptionChainGreeksDto(
     DateTime Timestamp
 );
 
+public record LiveMarketQuoteDto(
+    string Symbol,
+    string Name,
+    decimal Price,
+    decimal PrevClose,
+    decimal ChangePercent,
+    decimal Ema20,
+    decimal Ema50,
+    decimal Ema200,
+    decimal Vwap,
+    decimal Rsi14,
+    long Volume,
+    decimal VolumeRatio,
+    DateTime Timestamp
+);
+
 public interface IIndiaDayTraderService
 {
     Task<PreMarketScanResponse> ScanPreMarket21EmaAsync(
@@ -175,7 +191,8 @@ public interface IIndiaDayTraderService
         string? symbols = null,
         CancellationToken ct = default,
         decimal minPrice = 0m,
-        bool foOnly = false);
+        bool foOnly = false,
+        bool allowMockFallback = true);
 
     Task<IReadOnlyList<IndiaOrbHitDto>> ScanOrbBreakoutsAsync(
         string? symbols = null,
@@ -217,5 +234,9 @@ public interface IIndiaDayTraderService
     Task<OptionChainGreeksDto> GetOptionChainGreeksAsync(
         string symbol,
         decimal spotPrice = 0m,
+        CancellationToken ct = default);
+
+    Task<IReadOnlyDictionary<string, LiveMarketQuoteDto>> GetLiveQuotesAsync(
+        IEnumerable<string> symbols,
         CancellationToken ct = default);
 }

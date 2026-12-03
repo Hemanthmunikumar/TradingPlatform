@@ -228,7 +228,8 @@ def main():
     parser.add_argument("--fo-only", action="store_true", default=False, help="Restrict scan to NSE F&O universe")
     parser.add_argument("--symbols", type=str, default="", help="Comma-separated symbols to scan")
     parser.add_argument("--json", action="store_true", default=True, help="Output JSON")
-    parser.add_argument("--mock-fallback", action="store_true", default=True, help="Include mock fallback if off-market")
+    parser.add_argument("--mock-fallback", dest="mock_fallback", action="store_true", default=True, help="Include mock fallback if off-market")
+    parser.add_argument("--no-mock-fallback", dest="mock_fallback", action="store_false", help="Disable mock fallback (strict live mode)")
 
     args = parser.parse_args()
     fo_universe = load_fo_universe(limit=60)
@@ -297,7 +298,9 @@ def main():
             ema21 = round(price * 0.998, 2)
 
         dist_percent = round(((price - ema21) / ema21) * 100.0, 2)
-        is_at_ema = abs(dist_percent) <= 0.45 or (q["low"] <= ema21 <= q["high"])
+        recent_high = max(bars[-6:]) if bars and len(bars) >= 6 else price
+        is_pulling_back = bool(bars and len(bars) >= 4 and recent_high > price)
+        is_at_ema = (-0.25 <= dist_percent <= 0.35) and is_pulling_back
         status = "ACTIVE_BUY_AT_21EMA" if is_at_ema else "MONITORING_PULLBACK"
 
         # Rule 5: Auto-select ATM Option Strike

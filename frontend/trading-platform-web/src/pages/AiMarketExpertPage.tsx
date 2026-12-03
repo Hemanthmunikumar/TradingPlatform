@@ -1488,13 +1488,21 @@ export const AiMarketExpertPage: React.FC = () => {
                   </div>
 
                   {/* Risk & Target (Configured from Account Risk Settings) */}
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-xs px-1">
-                    <span className="text-rose-400 font-semibold">
-                      SL (-{slPercent}%): ₹{(sig.optionStopLoss && sig.optionStopLoss > 0 ? sig.optionStopLoss : sig.stopLoss).toFixed(2)}
-                    </span>
-                    <span className="text-emerald-400 font-semibold">
-                      Target (+{tgtPercent}%): ₹{(sig.optionTarget && sig.optionTarget > 0 ? sig.optionTarget : sig.targetPrice).toFixed(2)}
-                    </span>
+                  <div className="space-y-1 text-xs px-1">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                      <span className="text-rose-400 font-semibold">
+                        Equity SL (-{slPercent}%): ₹{sig.stopLoss.toFixed(2)}
+                      </span>
+                      <span className="text-emerald-400 font-semibold">
+                        Equity Target (+{tgtPercent}%): ₹{sig.targetPrice.toFixed(2)}
+                      </span>
+                    </div>
+                    {sig.optionStopLoss && sig.optionStopLoss > 0 && (
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-[11px] text-slate-400">
+                        <span>Est. Option SL: ₹{sig.optionStopLoss.toFixed(2)}</span>
+                        <span>Est. Option Target: ₹{(sig.optionTarget ?? 0).toFixed(2)}</span>
+                      </div>
+                    )}
                   </div>
                   <div className="text-[11px] text-slate-400 px-1 flex items-center gap-1">
                     <Clock size={11} className="text-sky-400" />

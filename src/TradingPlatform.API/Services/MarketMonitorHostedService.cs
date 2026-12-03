@@ -98,6 +98,14 @@ public class MarketMonitorHostedService(
                                     Message: "Zerodha invalidates Kite access tokens daily at 06:00 IST. Open Brokers & Accounts and click Re-authenticate before 09:00 IST.",
                                     TimestampUtc: DateTime.UtcNow),
                                 stoppingToken);
+
+                            var telegram = remScope.ServiceProvider.GetService<TradingPlatform.Application.Interfaces.Notifications.ITelegramAlertService>();
+                            if (telegram != null)
+                            {
+                                await telegram.SendMessageAsync(
+                                    "🔑 <b>Zerodha Daily Session Expired (06:00 IST)</b>\nRe-authenticate before 09:00 IST:\nhttps://strikesutra.duckdns.org/brokers",
+                                    stoppingToken);
+                            }
                         }
                     }
                     continue;
@@ -157,7 +165,8 @@ public class MarketMonitorHostedService(
                 var slFactor = 1m - (slPct / 100m);
                 var tgtFactor = 1m + (tgtPct / 100m);
 
-                var scan = await scanner.ScanPreMarket21EmaAsync(1.0m, 2.5m, minVol, null, stoppingToken, minPrice, foOnly);
+                var allowMock = activeAccount.TradingMode != TradingMode.Live;
+                var scan = await scanner.ScanPreMarket21EmaAsync(1.0m, 2.5m, minVol, null, stoppingToken, minPrice, foOnly, allowMock);
                 foreach (var sig in scan.Signals.Where(s => s.Status == "ACTIVE_BUY_AT_21EMA"))
                 {
                     var key = $"{today:yyyyMMdd}:EMA21:{sig.Symbol}";

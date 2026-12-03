@@ -74,6 +74,7 @@ public static class DependencyInjection
         // Email, WhatsApp & Daily Reporting Services
         services.AddScoped<IEmailService, SmtpEmailService>();
         services.AddHttpClient<IWhatsAppService, WhatsAppCloudApiService>();
+        services.AddHttpClient<ITelegramAlertService, TelegramAlertService>();
         services.AddScoped<IDailyReportGeneratorService, DailyReportGeneratorService>();
 
         // Portfolio Analytics & Performance Engine

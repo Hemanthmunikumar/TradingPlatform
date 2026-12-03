@@ -12,7 +12,8 @@ import {
   TrendingUp,
   Clock,
   HelpCircle,
-  Sparkles
+  Sparkles,
+  BellRing
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { NotificationCenter } from '../components/NotificationCenter';
@@ -26,6 +27,20 @@ export const DashboardLayout: React.FC = () => {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [tradingMode, setTradingMode] = useState<'Paper' | 'Live' | 'LiveExpired' | 'None'>('Paper');
   const [isKillSwitchActive] = useState(false);
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission>(
+    typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'denied'
+  );
+
+  const handleEnableDesktopAlerts = async () => {
+    if (!('Notification' in window)) return;
+    const perm = await Notification.requestPermission();
+    setNotifPerm(perm);
+    if (perm === 'granted') {
+      new Notification('StrikeSutra Desktop Alerts Enabled', {
+        body: 'You will receive instant Windows/macOS popups for BUY/SELL approval windows even when in another tab.',
+      });
+    }
+  };
 
   const syncHeaderTradingMode = useCallback(async () => {
     try {
@@ -116,6 +131,18 @@ export const DashboardLayout: React.FC = () => {
               <ShieldAlert size={14} />
               HALTED
             </div>
+          )}
+
+          {/* Always-visible Desktop Notification Permission Button */}
+          {typeof window !== 'undefined' && 'Notification' in window && notifPerm === 'default' && (
+            <button
+              onClick={handleEnableDesktopAlerts}
+              className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/40 hover:bg-amber-500/25 transition"
+              title="Enable Windows / macOS desktop popups for background tabs"
+            >
+              <BellRing size={13} />
+              Enable Alerts
+            </button>
           )}
 
           {/* Notification Center */}
