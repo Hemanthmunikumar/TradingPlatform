@@ -154,8 +154,10 @@ public class OrderService(
                 RecordTransition(order, OrderStatus.Rejected, brokerResponse.Message ?? "Broker rejected order", brokerResponse.ErrorCode);
                 if (telegramService != null)
                 {
-                    var rejMsg = $"⚠️ <b>Order Rejected</b>\n<b>{order.Instrument.TradingSymbol}</b> ({order.Side}) × {order.Quantity}\nReason: {brokerResponse.Message ?? "Broker rejected"}";
-                    _ = Task.Run(() => telegramService.SendMessageAsync(rejMsg, CancellationToken.None), CancellationToken.None);
+                    var brokerTag = $"{order.TradingAccount?.BrokerConnection?.DisplayName ?? "Broker"} • {order.TradingMode}";
+                    var rejMsg = $"⚠️ <b>Order Rejected</b> [{brokerTag}]\n<b>{order.Instrument.TradingSymbol}</b> ({order.Side}) × {order.Quantity}\nReason: {brokerResponse.Message ?? "Broker rejected"}";
+                    var uid = order.UserId;
+                    _ = Task.Run(() => telegramService.SendToUserAsync(uid, rejMsg, CancellationToken.None), CancellationToken.None);
                 }
             }
         }
@@ -165,8 +167,10 @@ public class OrderService(
             RecordTransition(order, OrderStatus.Error, $"Submission failed: {ex.Message}");
             if (telegramService != null)
             {
-                var errMsg = $"❌ <b>Order Error</b>\n<b>{order.Instrument.TradingSymbol}</b> ({order.Side}) × {order.Quantity}\nError: {ex.Message}";
-                _ = Task.Run(() => telegramService.SendMessageAsync(errMsg, CancellationToken.None), CancellationToken.None);
+                var brokerTag = $"{order.TradingAccount?.BrokerConnection?.DisplayName ?? "Broker"} • {order.TradingMode}";
+                var errMsg = $"❌ <b>Order Error</b> [{brokerTag}]\n<b>{order.Instrument.TradingSymbol}</b> ({order.Side}) × {order.Quantity}\nError: {ex.Message}";
+                var uid = order.UserId;
+                _ = Task.Run(() => telegramService.SendToUserAsync(uid, errMsg, CancellationToken.None), CancellationToken.None);
             }
         }
 
@@ -239,10 +243,12 @@ public class OrderService(
 
         if (telegramService != null && order.Status == OrderStatus.Filled)
         {
-            var fillMsg = $"✅ <b>Order Filled</b>\n" +
+            var brokerTag = $"{order.TradingAccount?.BrokerConnection?.DisplayName ?? "Broker"} • {order.TradingMode}";
+            var fillMsg = $"✅ <b>Order Filled</b> [{brokerTag}]\n" +
                           $"<b>{order.Instrument.TradingSymbol}</b> ({order.Side}) × {order.FilledQuantity}\n" +
                           $"Avg Price: <b>₹{order.AveragePrice:F2}</b> | Value: ₹{(order.FilledQuantity * order.AveragePrice):N2}";
-            _ = Task.Run(() => telegramService.SendMessageAsync(fillMsg, CancellationToken.None), CancellationToken.None);
+            var uid = order.UserId;
+            _ = Task.Run(() => telegramService.SendToUserAsync(uid, fillMsg, CancellationToken.None), CancellationToken.None);
         }
 
         return MapToDto(order, order.Instrument);

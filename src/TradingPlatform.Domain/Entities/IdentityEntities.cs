@@ -9,6 +9,10 @@ public class User : BaseEntity, IAggregateRoot, ISoftDelete
     public string FullName { get; set; } = string.Empty;
     public string? PhoneNumber { get; set; }
     public string Timezone { get; set; } = "Asia/Kolkata";
+    public string? TelegramChatId { get; set; }
+    public string? TelegramUsername { get; set; }
+    public string? TelegramLinkToken { get; set; }
+    public DateTime? TelegramLinkTokenExpiresAtUtc { get; set; }
     public bool IsActive { get; set; } = true;
     public bool EmailVerified { get; set; }
     public bool IsDeleted { get; set; }

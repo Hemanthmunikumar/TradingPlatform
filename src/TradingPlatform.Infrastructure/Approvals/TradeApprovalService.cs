@@ -25,6 +25,7 @@ public class TradeApprovalService(
     {
         var account = await dbContext.TradingAccounts
             .Include(a => a.Configuration)
+            .Include(a => a.BrokerConnection)
             .FirstOrDefaultAsync(a => a.Id == request.TradingAccountId, ct);
 
         if (account == null)
@@ -72,12 +73,15 @@ public class TradeApprovalService(
 
         if (telegramService != null)
         {
+            var brokerLabel = $"{account.BrokerConnection?.DisplayName ?? "Broker"} • {account.TradingMode}";
             var msg = $"🔔 <b>StrikeSutra {approval.Side.ToString().ToUpperInvariant()} Alert ({duration}s)</b>\n" +
+                      $"🏦 <b>{brokerLabel}</b>\n" +
                       $"<b>{approval.Symbol}</b> × {approval.Quantity} @ ₹{approval.IndicativePrice:F2}\n" +
                       $"SL: ₹{approval.StopLoss:F2} | Target: ₹{approval.Target:F2}\n" +
                       $"{approval.Reason}\n" +
                       $"👉 Approvals: https://strikesutra.duckdns.org/approvals";
-            _ = Task.Run(() => telegramService.SendApprovalWithRejectButtonAsync(approval.Id, msg, CancellationToken.None), CancellationToken.None);
+            var ownerUserId = approval.UserId;
+            _ = Task.Run(() => telegramService.SendApprovalWithRejectButtonAsync(approval.Id, msg, ownerUserId, CancellationToken.None), CancellationToken.None);
         }
 
         return dto;

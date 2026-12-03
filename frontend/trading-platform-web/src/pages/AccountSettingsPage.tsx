@@ -27,8 +27,13 @@ export const AccountSettingsPage: React.FC = () => {
   const [showModeModal, setShowModeModal] = useState(false);
   const [isTogglingMode, setIsTogglingMode] = useState(false);
   const [telegramMsg, setTelegramMsg] = useState('🔔 StrikeSutra Alert: Telegram push notifications are active.');
+  const [telegramTarget, setTelegramTarget] = useState<'dm' | 'group'>('dm');
   const [isSendingTelegram, setIsSendingTelegram] = useState(false);
   const [telegramStatus, setTelegramStatus] = useState<string | null>(null);
+  const [telegramConnected, setTelegramConnected] = useState(false);
+  const [telegramUsername, setTelegramUsername] = useState<string | null>(null);
+  const [telegramLinkUrl, setTelegramLinkUrl] = useState<string | null>(null);
+  const [isLinkingTelegram, setIsLinkingTelegram] = useState(false);
 
   const [config, setConfig] = useState<AccountConfigurationDto>({
     maxCapitalAllocation: 500000,
@@ -114,6 +119,13 @@ export const AccountSettingsPage: React.FC = () => {
     } finally {
       setIsLoading(false);
     }
+    try {
+      const tgRes = await apiClient.get<ApiResponse<{ connected: boolean; telegramUsername?: string }>>('/notifications/telegram-status');
+      if (tgRes.data.success && tgRes.data.data) {
+        setTelegramConnected(tgRes.data.data.connected);
+        setTelegramUsername(tgRes.data.data.telegramUsername || null);
+      }
+    } catch { /* non-blocking */ }
   };
 
   useEffect(() => {
@@ -229,6 +241,23 @@ export const AccountSettingsPage: React.FC = () => {
     }
   };
 
+  const handleConnectTelegram = async () => {
+    setIsLinkingTelegram(true);
+    setTelegramStatus(null);
+    try {
+      const res = await apiClient.post<ApiResponse<{ linkUrl: string; expiresInMinutes: number }>>('/notifications/telegram-link');
+      if (res.data.success && res.data.data?.linkUrl) {
+        setTelegramLinkUrl(res.data.data.linkUrl);
+        window.open(res.data.data.linkUrl, '_blank', 'noopener,noreferrer');
+        setTelegramStatus('🔗 Opened @Strikesutra_bot in Telegram — tap Start to finish linking your personal account.');
+      }
+    } catch (err: any) {
+      setTelegramStatus(err.response?.data?.message || 'Failed to generate Telegram link.');
+    } finally {
+      setIsLinkingTelegram(false);
+    }
+  };
+
   const handleSendTelegram = async () => {
     if (!telegramMsg.trim()) return;
     setIsSendingTelegram(true);
@@ -236,8 +265,15 @@ export const AccountSettingsPage: React.FC = () => {
     try {
       const res = await apiClient.post<ApiResponse<boolean>>('/notifications/send-telegram', {
         message: telegramMsg.trim(),
+        target: telegramTarget,
       });
-      setTelegramStatus(res.data.success ? '✅ Alert delivered to @Strikesutra_bot (Mobile & Desktop).' : 'Failed to dispatch alert.');
+      setTelegramStatus(
+        res.data.success
+          ? telegramTarget === 'group'
+            ? '✅ Alert posted to the StrikeSutra Signal Group.'
+            : '✅ Alert delivered to your @Strikesutra_bot DM (Mobile & Desktop).'
+          : 'Failed to dispatch alert.'
+      );
     } catch (err: any) {
       setTelegramStatus(err.response?.data?.message || 'Failed to send Telegram alert.');
     } finally {
@@ -882,20 +918,51 @@ export const AccountSettingsPage: React.FC = () => {
               Telegram Bot Push Alerts (@Strikesutra_bot)
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              Delivers 60s BUY/SELL alerts (with 1-tap Reject), order fills, 08:45 IST Zerodha reminders, and 15:35 IST EOD summaries to Mobile &amp; Desktop.
+              Personal DM delivers your 60s BUY/SELL alerts (with 1-tap Reject), order fills, Zerodha reminders &amp; EOD P&amp;L. Signal Group receives market-wide stock ideas only.
             </p>
           </div>
-          <span className="px-2.5 py-1 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30 text-[11px] font-semibold self-start">
-            Mobile + Windows + macOS
-          </span>
+          <div className="flex items-center gap-2 self-start">
+            <span className={`px-2.5 py-1 rounded-full border text-[11px] font-semibold ${
+              telegramConnected
+                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+            }`}>
+              {telegramConnected ? `Connected${telegramUsername ? ` (@${telegramUsername})` : ''}` : 'Not Linked'}
+            </span>
+            <button
+              type="button"
+              onClick={handleConnectTelegram}
+              disabled={isLinkingTelegram}
+              className="px-3 py-1 rounded-full bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/40 text-[11px] font-bold transition disabled:opacity-50"
+            >
+              {isLinkingTelegram ? 'Generating...' : telegramConnected ? 'Relink My Telegram' : 'Connect My Telegram'}
+            </button>
+          </div>
         </div>
 
+        {telegramLinkUrl && (
+          <div className="text-xs text-sky-300 bg-sky-500/10 border border-sky-500/20 rounded-lg px-3 py-2">
+            If Telegram didn&apos;t open automatically, tap here and press <b>Start</b>:{' '}
+            <a href={telegramLinkUrl} target="_blank" rel="noreferrer" className="underline font-semibold">
+              {telegramLinkUrl}
+            </a>
+          </div>
+        )}
+
         <div className="flex flex-col sm:flex-row gap-3">
+          <select
+            value={telegramTarget}
+            onChange={(e) => setTelegramTarget(e.target.value as 'dm' | 'group')}
+            className="px-3 py-2.5 bg-slate-950 border border-slate-700 rounded-lg text-xs text-slate-200 focus:outline-none focus:ring-2 focus:ring-sky-500"
+          >
+            <option value="dm">My Private DM</option>
+            <option value="group">Signal Group</option>
+          </select>
           <input
             type="text"
             value={telegramMsg}
             onChange={(e) => setTelegramMsg(e.target.value)}
-            placeholder="Enter custom message to send to @Strikesutra_bot..."
+            placeholder="Enter custom message to send via @Strikesutra_bot..."
             className="flex-1 px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-lg text-xs text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
           />
           <button

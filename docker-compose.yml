@@ -48,6 +48,7 @@ services:
       AiAdvisor__Model: ${GEMINI_MODEL:-gemini-2.5-flash}
       Notification__TelegramBotToken: ${TELEGRAM_BOT_TOKEN:-}
       Notification__TelegramChatId: ${TELEGRAM_CHAT_ID:-}
+      Notification__TelegramGroupChatId: ${TELEGRAM_GROUP_CHAT_ID:-}
     volumes:
       - ./data/ai-config:/app/data
     ports:

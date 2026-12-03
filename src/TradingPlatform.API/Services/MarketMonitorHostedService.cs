@@ -93,11 +93,14 @@ public class MarketMonitorHostedService(
                         using var remScope = serviceProvider.CreateScope();
                         var remDb = remScope.ServiceProvider.GetRequiredService<TradingDbContext>();
                         var notifier = remScope.ServiceProvider.GetRequiredService<TradingPlatform.Application.Interfaces.Notifications.ITradingNotificationService>();
-                        var zerodha = await remDb.BrokerConnections
+                        var expiredZerodhas = await remDb.BrokerConnections
                             .Include(bc => bc.BrokerProvider)
-                            .FirstOrDefaultAsync(bc => bc.IsActive && bc.BrokerProvider.Code == BrokerCode.Zerodha, stoppingToken);
+                            .Where(bc => bc.IsActive
+                                && bc.BrokerProvider.Code == BrokerCode.Zerodha
+                                && (!bc.IsAuthenticated || !bc.TokenExpiresAtUtc.HasValue || bc.TokenExpiresAtUtc.Value <= DateTime.UtcNow))
+                            .ToListAsync(stoppingToken);
 
-                        if (zerodha != null && (!zerodha.IsAuthenticated || !zerodha.TokenExpiresAtUtc.HasValue || zerodha.TokenExpiresAtUtc.Value <= DateTime.UtcNow))
+                        if (expiredZerodhas.Count > 0)
                         {
                             await notifier.PublishSystemAlertAsync(
                                 new TradingPlatform.Contracts.Notifications.SystemAlertNotificationDto(
@@ -110,9 +113,13 @@ public class MarketMonitorHostedService(
                             var telegram = remScope.ServiceProvider.GetService<TradingPlatform.Application.Interfaces.Notifications.ITelegramAlertService>();
                             if (telegram != null)
                             {
-                                await telegram.SendMessageAsync(
-                                    "🔑 <b>Zerodha Daily Session Expired (06:00 IST)</b>\nRe-authenticate before 09:00 IST:\nhttps://strikesutra.duckdns.org/brokers",
-                                    stoppingToken);
+                                foreach (var userId in expiredZerodhas.Select(z => z.UserId).Distinct())
+                                {
+                                    await telegram.SendToUserAsync(
+                                        userId,
+                                        "🔑 <b>Zerodha Daily Session Expired (06:00 IST)</b>\nRe-authenticate before 09:00 IST:\nhttps://strikesutra.duckdns.org/brokers",
+                                        stoppingToken);
+                                }
                             }
                         }
                     }
@@ -131,32 +138,32 @@ public class MarketMonitorHostedService(
                         if (tg != null)
                         {
                             var todayStartUtc = TimeZoneInfo.ConvertTimeToUtc(istNow.Date, IstZone);
-                            var activeAcc = await eodDb.TradingAccounts
+                            var activeAccounts = await eodDb.TradingAccounts
                                 .AsNoTracking()
                                 .Include(a => a.BrokerConnection)
                                 .Where(a => a.IsActive && a.BrokerConnection.IsActive)
                                 .OrderByDescending(a => a.TradingMode == Domain.Enums.TradingMode.Live)
-                                .FirstOrDefaultAsync(stoppingToken);
+                                .ToListAsync(stoppingToken);
 
-                            if (activeAcc != null)
+                            foreach (var userGroup in activeAccounts.GroupBy(a => a.UserId))
                             {
-                                var ordersToday = await eodDb.TradingOrders
-                                    .CountAsync(o => o.TradingAccountId == activeAcc.Id && o.TradingMode == activeAcc.TradingMode && o.SubmittedAtUtc >= todayStartUtc, stoppingToken);
-                                var openPos = await eodDb.Positions
-                                    .AsNoTracking()
-                                    .Where(p => p.TradingAccountId == activeAcc.Id && p.TradingMode == activeAcc.TradingMode && p.IsOpen)
-                                    .ToListAsync(stoppingToken);
-                                var unrealized = openPos.Sum(p => (p.CurrentPrice - p.AverageBuyPrice) * p.Quantity);
-                                var realized = openPos.Sum(p => p.RealizedNetPnL);
+                                var sb = new System.Text.StringBuilder();
+                                sb.AppendLine($"📈 <b>StrikeSutra EOD Summary ({today:dd MMM yyyy})</b>");
+                                foreach (var activeAcc in userGroup)
+                                {
+                                    var ordersToday = await eodDb.TradingOrders
+                                        .CountAsync(o => o.TradingAccountId == activeAcc.Id && o.TradingMode == activeAcc.TradingMode && o.SubmittedAtUtc >= todayStartUtc, stoppingToken);
+                                    var openPos = await eodDb.Positions
+                                        .AsNoTracking()
+                                        .Where(p => p.TradingAccountId == activeAcc.Id && p.TradingMode == activeAcc.TradingMode && p.IsOpen)
+                                        .ToListAsync(stoppingToken);
+                                    var unrealized = openPos.Sum(p => (p.CurrentPrice - p.AverageBuyPrice) * p.Quantity);
+                                    var realized = openPos.Sum(p => p.RealizedNetPnL);
 
-                                await tg.SendMessageAsync(
-                                    $"📈 <b>StrikeSutra EOD Summary ({today:dd MMM yyyy})</b>\n" +
-                                    $"Mode: <b>{activeAcc.TradingMode}</b>\n" +
-                                    $"Orders Today: <b>{ordersToday}</b>\n" +
-                                    $"Open Positions: <b>{openPos.Count}</b>\n" +
-                                    $"Realized P&amp;L: <b>₹{realized:+N2;-N2;0.00}</b>\n" +
-                                    $"Unrealized P&amp;L: <b>₹{unrealized:+N2;-N2;0.00}</b>",
-                                    stoppingToken);
+                                    sb.AppendLine($"\n🏦 <b>{activeAcc.BrokerConnection.DisplayName}</b> ({activeAcc.TradingMode})");
+                                    sb.AppendLine($"• Orders: <b>{ordersToday}</b> | Open: <b>{openPos.Count}</b> | Realized: <b>₹{realized:+N2;-N2;0.00}</b> | Unrealized: <b>₹{unrealized:+N2;-N2;0.00}</b>");
+                                }
+                                await tg.SendToUserAsync(userGroup.Key, sb.ToString().TrimEnd(), stoppingToken);
                             }
                         }
                     }
@@ -192,6 +199,17 @@ public class MarketMonitorHostedService(
 
                 // Always-on NIFTY 50 Market-Regime Gate for Intraday longs
                 var niftyRegime = await scanner.GetNiftyRegimeAsync(stoppingToken);
+                var tgBroadcast = scope.ServiceProvider.GetService<TradingPlatform.Application.Interfaces.Notifications.ITelegramAlertService>();
+                var regimeKey = $"{today:yyyyMMdd}:REGIME:{niftyRegime.Regime}";
+                if (tgBroadcast != null && _alertedToday.Add(regimeKey))
+                {
+                    await tgBroadcast.SendToGroupAsync(
+                        $"📊 <b>NIFTY 50 Regime Update: {niftyRegime.Regime}</b>\n" +
+                        $"Level: <b>{niftyRegime.Price:N2}</b> ({niftyRegime.ChangePercent:+0.00;-0.00}%)\n" +
+                        $"{niftyRegime.Summary}",
+                        stoppingToken);
+                }
+
                 if (!niftyRegime.AllowIntradayLongs)
                 {
                     logger.LogInformation("MarketMonitor paused Intraday longs: {Summary}", niftyRegime.Summary);
@@ -292,6 +310,17 @@ public class MarketMonitorHostedService(
                         ApprovalDurationSeconds: duration
                     ), stoppingToken);
 
+                    if (tgBroadcast != null && _alertedToday.Add($"GRP:{key}"))
+                    {
+                        await tgBroadcast.SendToGroupAsync(
+                            $"💡 <b>StrikeSutra Signal (21-EMA Pullback)</b>\n" +
+                            $"<b>{sig.Symbol}</b> @ ₹{sig.SpotPrice:F2} (+{sig.GainPercent}%)\n" +
+                            $"Setup: {entryTag} | 21-EMA: ₹{sig.Ema21:F2}\n" +
+                            $"Ref SL: ₹{slPrice:F2} | Ref Target: ₹{tgtPrice:F2}\n" +
+                            $"ATM: {sig.SuggestedAtmOption}{ocTag}{newsTag}",
+                            stoppingToken);
+                    }
+
                     logger.LogInformation("MarketMonitor raised {Duration}s BUY alert for {Symbol} (AutoExecute={Auto}, Entry={EntryStatus})",
                         duration, sig.Symbol, activeAccount.Configuration?.AutoExecuteOnTimeout ?? false, entryCheck.Status);
                 }
@@ -353,6 +382,16 @@ public class MarketMonitorHostedService(
                             Reason: $"15m ORB Breakout ({string.Join(", ", hit.Setups)}): {hit.Symbol} @ ₹{hit.Price} (RSI {hit.Rsi}).",
                             ApprovalDurationSeconds: duration
                         ), stoppingToken);
+
+                        if (tgBroadcast != null && _alertedToday.Add($"GRP:{orbKey}"))
+                        {
+                            await tgBroadcast.SendToGroupAsync(
+                                $"🚀 <b>StrikeSutra Signal (15m ORB Breakout)</b>\n" +
+                                $"<b>{hit.Symbol}</b> @ ₹{hit.Price:F2} (RSI {hit.Rsi})\n" +
+                                $"Setups: {string.Join(", ", hit.Setups)}\n" +
+                                $"Ref SL: ₹{slPrice:F2} | Ref Target: ₹{tgtPrice:F2}",
+                                stoppingToken);
+                        }
 
                         logger.LogInformation("MarketMonitor ORB raised {Duration}s BUY alert for {Symbol}", duration, hit.Symbol);
                     }
