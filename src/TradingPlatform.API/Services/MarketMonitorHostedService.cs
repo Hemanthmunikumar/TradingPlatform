@@ -26,6 +26,14 @@ public class MarketMonitorHostedService(
     {
         logger.LogInformation("MarketMonitorHostedService started (NSE 09:00-15:25 IST scanner, 2m cadence)");
 
+        try
+        {
+            using var cmdScope = serviceProvider.CreateScope();
+            var tg = cmdScope.ServiceProvider.GetService<TradingPlatform.Application.Interfaces.Notifications.ITelegramAlertService>();
+            if (tg != null) await tg.RegisterBotCommandsAsync(stoppingToken);
+        }
+        catch { }
+
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -109,6 +117,49 @@ public class MarketMonitorHostedService(
                         }
                     }
                     continue;
+                }
+
+                // 15:35 IST End-of-Day Telegram Summary
+                if (time >= new TimeOnly(15, 35) && time <= new TimeOnly(15, 50))
+                {
+                    var eodKey = $"EOD:{today:yyyyMMdd}";
+                    if (_alertedToday.Add(eodKey))
+                    {
+                        using var eodScope = serviceProvider.CreateScope();
+                        var eodDb = eodScope.ServiceProvider.GetRequiredService<TradingDbContext>();
+                        var tg = eodScope.ServiceProvider.GetService<TradingPlatform.Application.Interfaces.Notifications.ITelegramAlertService>();
+                        if (tg != null)
+                        {
+                            var todayStartUtc = TimeZoneInfo.ConvertTimeToUtc(istNow.Date, IstZone);
+                            var activeAcc = await eodDb.TradingAccounts
+                                .AsNoTracking()
+                                .Include(a => a.BrokerConnection)
+                                .Where(a => a.IsActive && a.BrokerConnection.IsActive)
+                                .OrderByDescending(a => a.TradingMode == Domain.Enums.TradingMode.Live)
+                                .FirstOrDefaultAsync(stoppingToken);
+
+                            if (activeAcc != null)
+                            {
+                                var ordersToday = await eodDb.TradingOrders
+                                    .CountAsync(o => o.TradingAccountId == activeAcc.Id && o.TradingMode == activeAcc.TradingMode && o.SubmittedAtUtc >= todayStartUtc, stoppingToken);
+                                var openPos = await eodDb.Positions
+                                    .AsNoTracking()
+                                    .Where(p => p.TradingAccountId == activeAcc.Id && p.TradingMode == activeAcc.TradingMode && p.IsOpen)
+                                    .ToListAsync(stoppingToken);
+                                var unrealized = openPos.Sum(p => (p.CurrentPrice - p.AverageBuyPrice) * p.Quantity);
+                                var realized = openPos.Sum(p => p.RealizedNetPnL);
+
+                                await tg.SendMessageAsync(
+                                    $"📈 <b>StrikeSutra EOD Summary ({today:dd MMM yyyy})</b>\n" +
+                                    $"Mode: <b>{activeAcc.TradingMode}</b>\n" +
+                                    $"Orders Today: <b>{ordersToday}</b>\n" +
+                                    $"Open Positions: <b>{openPos.Count}</b>\n" +
+                                    $"Realized P&amp;L: <b>₹{realized:+N2;-N2;0.00}</b>\n" +
+                                    $"Unrealized P&amp;L: <b>₹{unrealized:+N2;-N2;0.00}</b>",
+                                    stoppingToken);
+                            }
+                        }
+                    }
                 }
 
                 if (time < new TimeOnly(9, 0) || time > new TimeOnly(15, 25))

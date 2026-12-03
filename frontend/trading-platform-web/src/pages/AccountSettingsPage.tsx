@@ -12,7 +12,8 @@ import {
   Briefcase,
   Layers,
   ArrowRightLeft,
-  XCircle
+  XCircle,
+  Send
 } from 'lucide-react';
 import { apiClient } from '../api/client';
 import type { ApiResponse, TradingAccountDto, AccountConfigurationDto, TradingMode } from '../types';
@@ -25,6 +26,9 @@ export const AccountSettingsPage: React.FC = () => {
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
   const [showModeModal, setShowModeModal] = useState(false);
   const [isTogglingMode, setIsTogglingMode] = useState(false);
+  const [telegramMsg, setTelegramMsg] = useState('🔔 StrikeSutra Alert: Telegram push notifications are active.');
+  const [isSendingTelegram, setIsSendingTelegram] = useState(false);
+  const [telegramStatus, setTelegramStatus] = useState<string | null>(null);
 
   const [config, setConfig] = useState<AccountConfigurationDto>({
     maxCapitalAllocation: 500000,
@@ -222,6 +226,22 @@ export const AccountSettingsPage: React.FC = () => {
       );
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleSendTelegram = async () => {
+    if (!telegramMsg.trim()) return;
+    setIsSendingTelegram(true);
+    setTelegramStatus(null);
+    try {
+      const res = await apiClient.post<ApiResponse<boolean>>('/notifications/send-telegram', {
+        message: telegramMsg.trim(),
+      });
+      setTelegramStatus(res.data.success ? '✅ Alert delivered to @Strikesutra_bot (Mobile & Desktop).' : 'Failed to dispatch alert.');
+    } catch (err: any) {
+      setTelegramStatus(err.response?.data?.message || 'Failed to send Telegram alert.');
+    } finally {
+      setIsSendingTelegram(false);
     }
   };
 
@@ -852,6 +872,55 @@ export const AccountSettingsPage: React.FC = () => {
           </button>
         </div>
       </form>
+
+      {/* Telegram Bot Push Alerts & Commands Card */}
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
+          <div>
+            <h3 className="text-base font-bold text-white flex items-center gap-2">
+              <Send size={16} className="text-sky-400" />
+              Telegram Bot Push Alerts (@Strikesutra_bot)
+            </h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Delivers 60s BUY/SELL alerts (with 1-tap Reject), order fills, 08:45 IST Zerodha reminders, and 15:35 IST EOD summaries to Mobile &amp; Desktop.
+            </p>
+          </div>
+          <span className="px-2.5 py-1 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30 text-[11px] font-semibold self-start">
+            Mobile + Windows + macOS
+          </span>
+        </div>
+
+        <div className="flex flex-col sm:flex-row gap-3">
+          <input
+            type="text"
+            value={telegramMsg}
+            onChange={(e) => setTelegramMsg(e.target.value)}
+            placeholder="Enter custom message to send to @Strikesutra_bot..."
+            className="flex-1 px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-lg text-xs text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+          />
+          <button
+            type="button"
+            onClick={handleSendTelegram}
+            disabled={isSendingTelegram || !telegramMsg.trim()}
+            className="flex items-center justify-center gap-2 px-5 py-2.5 bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-400 hover:to-indigo-500 text-white rounded-lg text-xs font-bold shadow transition disabled:opacity-50"
+          >
+            <Send size={14} />
+            {isSendingTelegram ? 'Sending...' : 'Send Telegram Alert'}
+          </button>
+        </div>
+
+        {telegramStatus && (
+          <p className="text-xs text-emerald-300 font-medium">{telegramStatus}</p>
+        )}
+
+        <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 text-xs text-slate-400 flex flex-wrap items-center gap-x-5 gap-y-1">
+          <span className="font-semibold text-slate-300">Bot Menu Commands (tap <code className="text-sky-300">/</code> in Telegram):</span>
+          <span><code className="text-sky-300">/status</code> Broker, funds &amp; NIFTY</span>
+          <span><code className="text-sky-300">/pnl</code> Today&apos;s P&amp;L</span>
+          <span><code className="text-rose-300">/killswitch</code> Halt trading</span>
+          <span><code className="text-sky-300">/help</code> Command list</span>
+        </div>
+      </div>
 
       {/* Confirmation Modal for Switching Trading Mode */}
       {showModeModal && selectedAccount && (

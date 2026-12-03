@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using TradingPlatform.Application.Interfaces.Adapters;
+using TradingPlatform.Application.Interfaces.Notifications;
 using TradingPlatform.Application.Interfaces.Orders;
 using TradingPlatform.Contracts.Orders;
 using TradingPlatform.Domain.Entities;
@@ -14,7 +15,8 @@ public class OrderService(
     IOrderStateMachine stateMachine,
     IPositionService positionService,
     IBrokerAdapterFactory brokerAdapterFactory,
-    ILogger<OrderService> logger) : IOrderService
+    ILogger<OrderService> logger,
+    ITelegramAlertService? telegramService = null) : IOrderService
 {
     public async Task<OrderDto> CreateOrderAsync(CreateOrderRequest request, CancellationToken ct = default)
     {
@@ -150,12 +152,22 @@ public class OrderService(
             else
             {
                 RecordTransition(order, OrderStatus.Rejected, brokerResponse.Message ?? "Broker rejected order", brokerResponse.ErrorCode);
+                if (telegramService != null)
+                {
+                    var rejMsg = $"⚠️ <b>Order Rejected</b>\n<b>{order.Instrument.TradingSymbol}</b> ({order.Side}) × {order.Quantity}\nReason: {brokerResponse.Message ?? "Broker rejected"}";
+                    _ = Task.Run(() => telegramService.SendMessageAsync(rejMsg, CancellationToken.None), CancellationToken.None);
+                }
             }
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "Failed to submit order {OrderId} to broker", order.Id);
             RecordTransition(order, OrderStatus.Error, $"Submission failed: {ex.Message}");
+            if (telegramService != null)
+            {
+                var errMsg = $"❌ <b>Order Error</b>\n<b>{order.Instrument.TradingSymbol}</b> ({order.Side}) × {order.Quantity}\nError: {ex.Message}";
+                _ = Task.Run(() => telegramService.SendMessageAsync(errMsg, CancellationToken.None), CancellationToken.None);
+            }
         }
 
         await dbContext.SaveChangesAsync(ct);
@@ -224,6 +236,14 @@ public class OrderService(
 
         logger.LogInformation("Processed execution for Order {OrderId}: filled {ExecutedQty} @ {Price}, total filled {Filled}/{Total}",
             order.Id, executedQuantity, executionPrice, order.FilledQuantity, order.Quantity);
+
+        if (telegramService != null && order.Status == OrderStatus.Filled)
+        {
+            var fillMsg = $"✅ <b>Order Filled</b>\n" +
+                          $"<b>{order.Instrument.TradingSymbol}</b> ({order.Side}) × {order.FilledQuantity}\n" +
+                          $"Avg Price: <b>₹{order.AveragePrice:F2}</b> | Value: ₹{(order.FilledQuantity * order.AveragePrice):N2}";
+            _ = Task.Run(() => telegramService.SendMessageAsync(fillMsg, CancellationToken.None), CancellationToken.None);
+        }
 
         return MapToDto(order, order.Instrument);
     }

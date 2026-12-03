@@ -7,11 +7,14 @@ using TradingPlatform.Contracts.Notifications;
 
 namespace TradingPlatform.API.Controllers;
 
+public record SendTelegramAlertRequest(string Message);
+
 [ApiController]
 [Route("api/v1/[controller]")]
 [Authorize]
 public class NotificationsController(
-    INotificationRepository notificationRepository) : ControllerBase
+    INotificationRepository notificationRepository,
+    ITelegramAlertService telegramAlertService) : ControllerBase
 {
     private Guid GetUserId()
     {
@@ -74,5 +77,17 @@ public class NotificationsController(
 
         await notificationRepository.MarkAllAsReadAsync(userId, ct);
         return Ok(ApiResponse<bool>.Ok(true, "Marked all notifications as read"));
+    }
+
+    [HttpPost("send-telegram")]
+    public async Task<ActionResult<ApiResponse<bool>>> SendTelegramAlert(
+        [FromBody] SendTelegramAlertRequest request,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(request.Message))
+            return BadRequest(ApiResponse<bool>.Fail("Message cannot be empty."));
+
+        await telegramAlertService.SendMessageAsync(request.Message.Trim(), ct);
+        return Ok(ApiResponse<bool>.Ok(true, "Telegram alert dispatched to @Strikesutra_bot."));
     }
 }

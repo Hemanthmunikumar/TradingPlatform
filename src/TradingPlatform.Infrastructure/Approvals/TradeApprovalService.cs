@@ -76,8 +76,8 @@ public class TradeApprovalService(
                       $"<b>{approval.Symbol}</b> × {approval.Quantity} @ ₹{approval.IndicativePrice:F2}\n" +
                       $"SL: ₹{approval.StopLoss:F2} | Target: ₹{approval.Target:F2}\n" +
                       $"{approval.Reason}\n" +
-                      $"👉 Open Approvals: https://strikesutra.duckdns.org/approvals";
-            _ = Task.Run(() => telegramService.SendMessageAsync(msg, CancellationToken.None), CancellationToken.None);
+                      $"👉 Approvals: https://strikesutra.duckdns.org/approvals";
+            _ = Task.Run(() => telegramService.SendApprovalWithRejectButtonAsync(approval.Id, msg, CancellationToken.None), CancellationToken.None);
         }
 
         return dto;
