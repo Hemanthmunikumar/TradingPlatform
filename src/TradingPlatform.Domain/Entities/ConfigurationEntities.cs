@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations.Schema;
 using TradingPlatform.Domain.Common;
 
 namespace TradingPlatform.Domain.Entities;
@@ -41,11 +42,17 @@ public class AccountConfiguration : BaseEntity, IMustHaveTenant
     public bool IntradayTimeWindowEnabled { get; set; } = true;
 
     // Strategy-Specific Auto-Order Toggles & Daily Max Orders
+    [Column("enable_ema21_auto_orders")]
     public bool EnableEma21AutoOrders { get; set; } = true;
+    [Column("ema21_max_orders_per_day")]
     public int Ema21MaxOrdersPerDay { get; set; } = 3;
+    [Column("enable_orb5m_auto_orders")]
     public bool EnableOrb5mAutoOrders { get; set; } = true;
+    [Column("orb5m_max_orders_per_day")]
     public int Orb5mMaxOrdersPerDay { get; set; } = 4;
+    [Column("enable_strong_buy_auto_orders")]
     public bool EnableStrongBuyAutoOrders { get; set; } = true;
+    [Column("strong_buy_max_orders_per_day")]
     public int StrongBuyMaxOrdersPerDay { get; set; } = 2;
 
     // Delivery Specific Configurations
