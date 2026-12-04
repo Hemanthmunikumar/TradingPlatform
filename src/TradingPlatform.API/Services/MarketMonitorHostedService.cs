@@ -137,7 +137,7 @@ public class MarketMonitorHostedService(
                         var tg = eodScope.ServiceProvider.GetService<TradingPlatform.Application.Interfaces.Notifications.ITelegramAlertService>();
                         if (tg != null)
                         {
-                            var todayStartUtc = TimeZoneInfo.ConvertTimeToUtc(istNow.Date, IstZone);
+                            var eodTodayStartUtc = TimeZoneInfo.ConvertTimeToUtc(istNow.Date, IstZone);
                             var activeAccounts = await eodDb.TradingAccounts
                                 .AsNoTracking()
                                 .Include(a => a.BrokerConnection)
@@ -152,7 +152,7 @@ public class MarketMonitorHostedService(
                                 foreach (var activeAcc in userGroup)
                                 {
                                     var ordersToday = await eodDb.TradingOrders
-                                        .CountAsync(o => o.TradingAccountId == activeAcc.Id && o.TradingMode == activeAcc.TradingMode && o.SubmittedAtUtc >= todayStartUtc, stoppingToken);
+                                        .CountAsync(o => o.TradingAccountId == activeAcc.Id && o.TradingMode == activeAcc.TradingMode && o.SubmittedAtUtc >= eodTodayStartUtc, stoppingToken);
                                     var openPos = await eodDb.Positions
                                         .AsNoTracking()
                                         .Where(p => p.TradingAccountId == activeAcc.Id && p.TradingMode == activeAcc.TradingMode && p.IsOpen)
@@ -227,22 +227,39 @@ public class MarketMonitorHostedService(
 
                 var slPct = activeAccount.Configuration?.IntradayStopLossPercent > 0
                     ? activeAccount.Configuration.IntradayStopLossPercent
-                    : 2.5m;
+                    : 1.5m;
                 var tgtPct = activeAccount.Configuration?.IntradayTargetPercent > 0
                     ? activeAccount.Configuration.IntradayTargetPercent
-                    : 10.0m;
+                    : 3.0m;
                 var slFactor = 1m - (slPct / 100m);
                 var tgtFactor = 1m + (tgtPct / 100m);
+                var monitorTodayStartUtc = TimeZoneInfo.ConvertTimeToUtc(istNow.Date, IstZone);
 
                 var allowMock = activeAccount.TradingMode != TradingMode.Live;
                 var scan = await scanner.ScanPreMarket21EmaAsync(1.0m, 2.5m, minVol, null, stoppingToken, minPrice, foOnly, allowMock);
+
+                // Stage A: READY_AT_21EMA (watch/alert only — NO order request)
+                foreach (var ready in scan.Signals.Where(s => s.Status == "READY_AT_21EMA"))
+                {
+                    var readyKey = $"GRP:{today:yyyyMMdd}:EMA21_READY:{ready.Symbol}";
+                    if (tgBroadcast != null && _alertedToday.Add(readyKey))
+                    {
+                        await tgBroadcast.SendToGroupAsync(
+                            $"👀 <b>READY AT 21-EMA (Watch Only — No Order Yet)</b>\n" +
+                            $"<b>{ready.Symbol}</b> @ ₹{ready.SpotPrice:F2} (21-EMA: ₹{ready.Ema21:F2}, +{ready.GainPercent}%)\n" +
+                            $"Waiting for bullish bounce confirmation above 21-EMA.\n" +
+                            $"ATM Option: {ready.SuggestedAtmOption} (Est. LTP ₹{ready.OptionLtp:F2})",
+                            stoppingToken);
+                    }
+                }
+
+                // Stage B: ACTIVE_BUY_AT_21EMA (bounce confirmed -> Telegram + Approval within daily limit)
                 foreach (var sig in scan.Signals.Where(s => s.Status == "ACTIVE_BUY_AT_21EMA"))
                 {
                     var key = $"{today:yyyyMMdd}:EMA21:{sig.Symbol}";
                     if (_alertedToday.Contains(key))
                         continue;
 
-                    // Stage 2: News & Regulatory Red-Flag Gate (india-news)
                     var news = await scanner.GetStockNewsAsync(sig.Symbol, 24, stoppingToken);
                     if (news.HasRedFlag)
                     {
@@ -251,15 +268,13 @@ public class MarketMonitorHostedService(
                         continue;
                     }
 
-                    // Stage 3: 5m Candle Close Confirmation Gate (india-entry)
-                    var entryCheck = await scanner.CheckEntryConfirmationAsync(sig.Symbol, sig.Ema21, 1.2m, stoppingToken);
+                    var entryCheck = await scanner.CheckEntryConfirmationAsync(sig.Symbol, sig.Ema21, 1.15m, stoppingToken);
                     if (string.Equals(entryCheck.Status, "waiting", StringComparison.OrdinalIgnoreCase))
                     {
                         logger.LogInformation("MarketMonitor waiting for 5m candle close above 21-EMA for {Symbol}", sig.Symbol);
                         continue;
                     }
 
-                    // Stage 5: Native Option Chain OI/PCR/Greeks Gate
                     var oc = await scanner.GetOptionChainGreeksAsync(sig.Symbol, sig.SpotPrice, stoppingToken);
                     if (oc.HasResistanceWall)
                     {
@@ -273,42 +288,28 @@ public class MarketMonitorHostedService(
                     var newsTag = !string.IsNullOrWhiteSpace(topHeadline) ? $" | News: {topHeadline}" : $" | News: {sig.NewsSentiment}";
                     var ocTag = oc.Pcr.HasValue ? $" | PCR: {oc.Pcr:F2}, Δ: {oc.Delta:F2}" : $" | ATM Δ: {oc.Delta:F2}";
                     var entryTag = string.Equals(entryCheck.Status, "triggered", StringComparison.OrdinalIgnoreCase)
-                        ? "5m Candle Confirmed"
+                        ? "5m Bounce Confirmed"
                         : "21-EMA Pullback";
 
-                    var slPrice = Math.Round(sig.SpotPrice * slFactor, 2);
+                    var slPrice = sig.StopLoss > 0 && sig.StopLoss < sig.SpotPrice
+                        ? Math.Max(sig.StopLoss, Math.Round(sig.SpotPrice * slFactor, 2))
+                        : Math.Round(sig.SpotPrice * slFactor, 2);
                     var tgtPrice = Math.Round(sig.SpotPrice * tgtFactor, 2);
 
-                    var inst = await db.Instruments.FirstOrDefaultAsync(i => i.TradingSymbol == sig.Symbol, stoppingToken);
-                    if (inst == null)
-                    {
-                        inst = new TradingPlatform.Domain.Entities.Instrument
-                        {
-                            TradingSymbol = sig.Symbol,
-                            Exchange = "NSE",
-                            CompanyName = sig.Name,
-                            LotSize = 1,
-                            TickSize = 0.05m
-                        };
-                        db.Instruments.Add(inst);
-                        await db.SaveChangesAsync(stoppingToken);
-                    }
-
-                    await approvals.CreateApprovalAsync(new CreateTradeApprovalRequest(
-                        TradingAccountId: activeAccount.Id,
-                        InstrumentId: inst.Id,
-                        TradingSignalId: null,
-                        Symbol: sig.Symbol,
-                        CompanyName: sig.Name,
-                        Side: "Buy",
-                        Quantity: 10,
-                        IndicativePrice: sig.SpotPrice,
-                        StopLoss: slPrice,
-                        Target: tgtPrice,
-                        RiskAmount: Math.Round(Math.Abs(sig.SpotPrice - slPrice) * 10m, 2),
-                        Reason: $"Live NSE Monitor ({entryTag}): {sig.Symbol} (+{sig.GainPercent}%) near 21-EMA (₹{sig.Ema21}). ATM: {sig.SuggestedAtmOption}{ocTag}{newsTag}",
-                        ApprovalDurationSeconds: duration
-                    ), stoppingToken);
+                    var (created, skipNote) = await TryCreateStrategyApprovalAsync(
+                        db, approvals, activeAccount, monitorTodayStartUtc,
+                        strategyTag: "EMA21",
+                        enabled: activeAccount.Configuration?.EnableEma21AutoOrders ?? true,
+                        maxPerDay: activeAccount.Configuration?.Ema21MaxOrdersPerDay ?? 3,
+                        symbol: sig.Symbol,
+                        exchange: "NSE",
+                        companyName: sig.Name,
+                        entryPrice: sig.SpotPrice,
+                        stopLoss: slPrice,
+                        target: tgtPrice,
+                        reason: $"Live NSE Monitor ({entryTag}): {sig.Symbol} (+{sig.GainPercent}%) near 21-EMA (₹{sig.Ema21}). ATM: {sig.SuggestedAtmOption} (LTP ₹{sig.OptionLtp:F2}){ocTag}{newsTag}",
+                        durationSeconds: duration,
+                        ct: stoppingToken);
 
                     if (tgBroadcast != null && _alertedToday.Add($"GRP:{key}"))
                     {
@@ -317,21 +318,19 @@ public class MarketMonitorHostedService(
                             $"<b>{sig.Symbol}</b> @ ₹{sig.SpotPrice:F2} (+{sig.GainPercent}%)\n" +
                             $"Setup: {entryTag} | 21-EMA: ₹{sig.Ema21:F2}\n" +
                             $"Ref SL: ₹{slPrice:F2} | Ref Target: ₹{tgtPrice:F2}\n" +
-                            $"ATM: {sig.SuggestedAtmOption}{ocTag}{newsTag}",
+                            $"Best Option: {sig.SuggestedAtmOption} (Est. LTP ₹{sig.OptionLtp:F2}){ocTag}{newsTag}" +
+                            (created ? "" : $"\n<i>{skipNote}</i>"),
                             stoppingToken);
                     }
-
-                    logger.LogInformation("MarketMonitor raised {Duration}s BUY alert for {Symbol} (AutoExecute={Auto}, Entry={EntryStatus})",
-                        duration, sig.Symbol, activeAccount.Configuration?.AutoExecuteOnTimeout ?? false, entryCheck.Status);
                 }
 
-                // Also scan 15-min ORB Breakouts between 09:30 and 14:45 IST using all skills
-                if (time >= new TimeOnly(9, 30) && time <= new TimeOnly(14, 45))
+                // 5-min ORB Breakouts between 09:20 and 14:45 IST
+                if (time >= new TimeOnly(9, 20) && time <= new TimeOnly(14, 45))
                 {
                     var orbHits = await scanner.ScanOrbBreakoutsAsync(null, (int)Math.Max(20, minPrice), 50000000, stoppingToken);
                     foreach (var hit in orbHits.Where(h => !h.NearUpperCircuit && h.Setups.Count > 0))
                     {
-                        var orbKey = $"{today:yyyyMMdd}:ORB:{hit.Symbol}";
+                        var orbKey = $"{today:yyyyMMdd}:ORB5M:{hit.Symbol}";
                         if (_alertedToday.Contains(orbKey))
                             continue;
 
@@ -339,11 +338,12 @@ public class MarketMonitorHostedService(
                         if (news.HasRedFlag)
                         {
                             _alertedToday.Add(orbKey);
-                            logger.LogWarning("MarketMonitor ORB skipped {Symbol} due to news red-flag: {Reason}", hit.Symbol, news.RedFlagReason);
+                            logger.LogWarning("MarketMonitor 5m ORB skipped {Symbol} due to news red-flag: {Reason}", hit.Symbol, news.RedFlagReason);
                             continue;
                         }
 
-                        var entryCheck = await scanner.CheckEntryConfirmationAsync(hit.Symbol, null, 1.2m, stoppingToken);
+                        var orHigh = ParseOrbHigh(hit.Setups);
+                        var entryCheck = await scanner.CheckEntryConfirmationAsync(hit.Symbol, orHigh, 1.2m, stoppingToken);
                         if (string.Equals(entryCheck.Status, "waiting", StringComparison.OrdinalIgnoreCase))
                         {
                             continue;
@@ -352,48 +352,100 @@ public class MarketMonitorHostedService(
                         _alertedToday.Add(orbKey);
                         var slPrice = Math.Round(hit.Price * slFactor, 2);
                         var tgtPrice = Math.Round(hit.Price * tgtFactor, 2);
-                        var inst = await db.Instruments.FirstOrDefaultAsync(i => i.TradingSymbol == hit.Symbol, stoppingToken);
-                        if (inst == null)
-                        {
-                            inst = new TradingPlatform.Domain.Entities.Instrument
-                            {
-                                TradingSymbol = hit.Symbol,
-                                Exchange = hit.Exchange,
-                                CompanyName = hit.Symbol,
-                                LotSize = 1,
-                                TickSize = 0.05m
-                            };
-                            db.Instruments.Add(inst);
-                            await db.SaveChangesAsync(stoppingToken);
-                        }
 
-                        await approvals.CreateApprovalAsync(new CreateTradeApprovalRequest(
-                            TradingAccountId: activeAccount.Id,
-                            InstrumentId: inst.Id,
-                            TradingSignalId: null,
-                            Symbol: hit.Symbol,
-                            CompanyName: hit.Symbol,
-                            Side: "Buy",
-                            Quantity: 10,
-                            IndicativePrice: hit.Price,
-                            StopLoss: slPrice,
-                            Target: tgtPrice,
-                            RiskAmount: Math.Round(Math.Abs(hit.Price - slPrice) * 10m, 2),
-                            Reason: $"15m ORB Breakout ({string.Join(", ", hit.Setups)}): {hit.Symbol} @ ₹{hit.Price} (RSI {hit.Rsi}).",
-                            ApprovalDurationSeconds: duration
-                        ), stoppingToken);
+                        var (created, skipNote) = await TryCreateStrategyApprovalAsync(
+                            db, approvals, activeAccount, monitorTodayStartUtc,
+                            strategyTag: "ORB5M",
+                            enabled: activeAccount.Configuration?.EnableOrb5mAutoOrders ?? true,
+                            maxPerDay: activeAccount.Configuration?.Orb5mMaxOrdersPerDay ?? 4,
+                            symbol: hit.Symbol,
+                            exchange: hit.Exchange,
+                            companyName: hit.Symbol,
+                            entryPrice: hit.Price,
+                            stopLoss: slPrice,
+                            target: tgtPrice,
+                            reason: $"5m ORB Breakout ({string.Join(", ", hit.Setups)}): {hit.Symbol} @ ₹{hit.Price} (RSI {hit.Rsi}).",
+                            durationSeconds: duration,
+                            ct: stoppingToken);
 
                         if (tgBroadcast != null && _alertedToday.Add($"GRP:{orbKey}"))
                         {
                             await tgBroadcast.SendToGroupAsync(
-                                $"🚀 <b>StrikeSutra Signal (15m ORB Breakout)</b>\n" +
+                                $"🚀 <b>StrikeSutra Signal (5m ORB Breakout)</b>\n" +
                                 $"<b>{hit.Symbol}</b> @ ₹{hit.Price:F2} (RSI {hit.Rsi})\n" +
                                 $"Setups: {string.Join(", ", hit.Setups)}\n" +
-                                $"Ref SL: ₹{slPrice:F2} | Ref Target: ₹{tgtPrice:F2}",
+                                $"Ref SL: ₹{slPrice:F2} | Ref Target: ₹{tgtPrice:F2}" +
+                                (created ? "" : $"\n<i>{skipNote}</i>"),
                                 stoppingToken);
                         }
+                    }
+                }
 
-                        logger.LogInformation("MarketMonitor ORB raised {Duration}s BUY alert for {Symbol}", duration, hit.Symbol);
+                // AI Strong Buy Background Scan (every 12-min bucket between 09:30 and 14:45 IST)
+                if (time >= new TimeOnly(9, 30) && time <= new TimeOnly(14, 45))
+                {
+                    var sbSlot = $"{today:yyyyMMdd}:SB_SLOT:{istNow.Hour:D2}{istNow.Minute / 12}";
+                    if (_alertedToday.Add(sbSlot))
+                    {
+                        var sbUniverse = new[] { "RELIANCE", "TCS", "INFY", "HDFCBANK", "ICICIBANK", "SBIN", "LT", "AXISBANK", "BEL", "HAL", "BAJFINANCE", "MARUTI" };
+                        var quotes = await scanner.GetLiveQuotesAsync(sbUniverse, stoppingToken);
+                        foreach (var kv in quotes)
+                        {
+                            var q = kv.Value;
+                            if (q.Price < minPrice || q.ChangePercent < 0.8m || q.ChangePercent > 4.5m || q.Volume < minVol)
+                                continue;
+
+                            var sbKey = $"{today:yyyyMMdd}:STRONG_BUY:{q.Symbol}";
+                            if (_alertedToday.Contains(sbKey))
+                                continue;
+
+                            var news = await scanner.GetStockNewsAsync(q.Symbol, 24, stoppingToken);
+                            if (news.HasRedFlag)
+                            {
+                                _alertedToday.Add(sbKey);
+                                continue;
+                            }
+
+                            var entryCheck = await scanner.CheckEntryConfirmationAsync(q.Symbol, null, 1.25m, stoppingToken);
+                            if (!string.Equals(entryCheck.Status, "triggered", StringComparison.OrdinalIgnoreCase))
+                                continue;
+
+                            var oc = await scanner.GetOptionChainGreeksAsync(q.Symbol, q.Price, stoppingToken);
+                            if (oc.HasResistanceWall)
+                            {
+                                _alertedToday.Add(sbKey);
+                                continue;
+                            }
+
+                            _alertedToday.Add(sbKey);
+                            var slPrice = Math.Round(q.Price * slFactor, 2);
+                            var tgtPrice = Math.Round(q.Price * tgtFactor, 2);
+
+                            var (created, skipNote) = await TryCreateStrategyApprovalAsync(
+                                db, approvals, activeAccount, monitorTodayStartUtc,
+                                strategyTag: "STRONG_BUY",
+                                enabled: activeAccount.Configuration?.EnableStrongBuyAutoOrders ?? true,
+                                maxPerDay: activeAccount.Configuration?.StrongBuyMaxOrdersPerDay ?? 2,
+                                symbol: q.Symbol,
+                                exchange: "NSE",
+                                companyName: q.Symbol,
+                                entryPrice: q.Price,
+                                stopLoss: slPrice,
+                                target: tgtPrice,
+                                reason: $"AI Strong Buy: {q.Symbol} (+{q.ChangePercent:F2}%) confirmed 5m momentum & volume surge (Δ {oc.Delta:F2}).",
+                                durationSeconds: duration,
+                                ct: stoppingToken);
+
+                            if (tgBroadcast != null && _alertedToday.Add($"GRP:{sbKey}"))
+                            {
+                                await tgBroadcast.SendToGroupAsync(
+                                    $"🔥 <b>StrikeSutra AI STRONG BUY</b>\n" +
+                                    $"<b>{q.Symbol}</b> @ ₹{q.Price:F2} (+{q.ChangePercent:F2}%)\n" +
+                                    $"Ref SL: ₹{slPrice:F2} | Ref Target: ₹{tgtPrice:F2} | ATM Δ: {oc.Delta:F2}" +
+                                    (created ? "" : $"\n<i>{skipNote}</i>"),
+                                    stoppingToken);
+                            }
+                        }
                     }
                 }
             }
@@ -406,5 +458,102 @@ public class MarketMonitorHostedService(
                 logger.LogError(ex, "Error inside MarketMonitorHostedService");
             }
         }
+    }
+
+    private static decimal? ParseOrbHigh(IReadOnlyList<string> setups)
+    {
+        foreach (var s in setups)
+        {
+            var idx = s.IndexOf('₹');
+            if (idx >= 0 && decimal.TryParse(s[(idx + 1)..].Trim(), System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var val))
+                return val;
+        }
+        return null;
+    }
+
+    private async Task<(bool Created, string? SkipNote)> TryCreateStrategyApprovalAsync(
+        TradingDbContext db,
+        ITradeApprovalService approvals,
+        Domain.Entities.TradingAccount account,
+        DateTime todayStartUtc,
+        string strategyTag,
+        bool enabled,
+        int maxPerDay,
+        string symbol,
+        string exchange,
+        string companyName,
+        decimal entryPrice,
+        decimal stopLoss,
+        decimal target,
+        string reason,
+        int durationSeconds,
+        CancellationToken ct)
+    {
+        if (!enabled)
+            return (false, $"ℹ️ Alert Only — {strategyTag} auto-orders are disabled in Risk & Strategy.");
+
+        var todayCount = await db.PendingTradeApprovals.CountAsync(
+            p => p.TradingAccountId == account.Id
+                 && p.TradingMode == account.TradingMode
+                 && p.StrategyTag == strategyTag
+                 && p.CreatedAtUtc >= todayStartUtc
+                 && p.Status != ApprovalStatus.Rejected,
+            ct);
+
+        if (todayCount >= maxPerDay)
+            return (false, $"ℹ️ Alert Only — Daily {strategyTag} order limit ({todayCount}/{maxPerDay}) reached.");
+
+        var inst = await db.Instruments.FirstOrDefaultAsync(i => i.TradingSymbol == symbol, ct);
+        if (inst == null)
+        {
+            inst = new Domain.Entities.Instrument
+            {
+                TradingSymbol = symbol,
+                Exchange = exchange,
+                CompanyName = companyName,
+                LotSize = 1,
+                TickSize = 0.05m
+            };
+            db.Instruments.Add(inst);
+            await db.SaveChangesAsync(ct);
+        }
+
+        // Risk-based dynamic quantity sizing
+        var maxOrderVal = account.Configuration?.IntradayMaxOrderValue > 0
+            ? account.Configuration.IntradayMaxOrderValue
+            : (account.Configuration?.MaxOrderValue > 0 ? account.Configuration.MaxOrderValue : 40000m);
+        var capital = account.Configuration?.IntradayMaxCapitalAllocation > 0
+            ? account.Configuration.IntradayMaxCapitalAllocation
+            : 200000m;
+        var riskPct = account.Configuration?.MaxRiskPerTradePercent > 0
+            ? account.Configuration.MaxRiskPerTradePercent
+            : 1.0m;
+        var maxRiskAmt = capital * (riskPct / 100m);
+        var riskPerShare = Math.Max(0.5m, Math.Abs(entryPrice - stopLoss));
+
+        var qtyByValue = (int)Math.Floor(maxOrderVal / Math.Max(1m, entryPrice));
+        var qtyByRisk = (int)Math.Floor(maxRiskAmt / riskPerShare);
+        var qty = Math.Max(1, Math.Min(qtyByValue, qtyByRisk));
+
+        await approvals.CreateApprovalAsync(new CreateTradeApprovalRequest(
+            TradingAccountId: account.Id,
+            InstrumentId: inst.Id,
+            TradingSignalId: null,
+            Symbol: symbol,
+            CompanyName: companyName,
+            Side: "Buy",
+            Quantity: qty,
+            IndicativePrice: entryPrice,
+            StopLoss: stopLoss,
+            Target: target,
+            RiskAmount: Math.Round(riskPerShare * qty, 2),
+            Reason: reason,
+            ApprovalDurationSeconds: durationSeconds,
+            StrategyTag: strategyTag
+        ), ct);
+
+        logger.LogInformation("MarketMonitor raised {Duration}s {Tag} BUY approval for {Symbol} x {Qty}",
+            durationSeconds, strategyTag, symbol, qty);
+        return (true, null);
     }
 }

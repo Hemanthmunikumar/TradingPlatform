@@ -681,7 +681,13 @@ public class GetTradingAccountsHandler(
                     c.DeliveryMaxPositions,
                     c.IntradayFoOnly,
                     c.IntradayMinPrice,
-                    c.IntradayTimeWindowEnabled
+                    c.IntradayTimeWindowEnabled,
+                    c.EnableEma21AutoOrders,
+                    c.Ema21MaxOrdersPerDay,
+                    c.EnableOrb5mAutoOrders,
+                    c.Orb5mMaxOrdersPerDay,
+                    c.EnableStrongBuyAutoOrders,
+                    c.StrongBuyMaxOrdersPerDay
                 );
             }
 
@@ -762,6 +768,12 @@ public class UpdateAccountConfigurationHandler(ITradingDbContext dbContext) : IR
         if (req.IntradayFoOnly.HasValue) c.IntradayFoOnly = req.IntradayFoOnly.Value;
         if (req.IntradayMinPrice.HasValue) c.IntradayMinPrice = req.IntradayMinPrice.Value;
         if (req.IntradayTimeWindowEnabled.HasValue) c.IntradayTimeWindowEnabled = req.IntradayTimeWindowEnabled.Value;
+        if (req.EnableEma21AutoOrders.HasValue) c.EnableEma21AutoOrders = req.EnableEma21AutoOrders.Value;
+        if (req.Ema21MaxOrdersPerDay.HasValue) c.Ema21MaxOrdersPerDay = Math.Clamp(req.Ema21MaxOrdersPerDay.Value, 0, 50);
+        if (req.EnableOrb5mAutoOrders.HasValue) c.EnableOrb5mAutoOrders = req.EnableOrb5mAutoOrders.Value;
+        if (req.Orb5mMaxOrdersPerDay.HasValue) c.Orb5mMaxOrdersPerDay = Math.Clamp(req.Orb5mMaxOrdersPerDay.Value, 0, 50);
+        if (req.EnableStrongBuyAutoOrders.HasValue) c.EnableStrongBuyAutoOrders = req.EnableStrongBuyAutoOrders.Value;
+        if (req.StrongBuyMaxOrdersPerDay.HasValue) c.StrongBuyMaxOrdersPerDay = Math.Clamp(req.StrongBuyMaxOrdersPerDay.Value, 0, 50);
 
         if (account.Configuration == null)
         {
@@ -802,7 +814,13 @@ public class UpdateAccountConfigurationHandler(ITradingDbContext dbContext) : IR
             c.DeliveryMaxPositions,
             c.IntradayFoOnly,
             c.IntradayMinPrice,
-            c.IntradayTimeWindowEnabled
+            c.IntradayTimeWindowEnabled,
+            c.EnableEma21AutoOrders,
+            c.Ema21MaxOrdersPerDay,
+            c.EnableOrb5mAutoOrders,
+            c.Orb5mMaxOrdersPerDay,
+            c.EnableStrongBuyAutoOrders,
+            c.StrongBuyMaxOrdersPerDay
         );
     }
 }

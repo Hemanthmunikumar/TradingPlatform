@@ -181,7 +181,7 @@ public class IndiaDayTraderService(
         CancellationToken ct = default)
     {
         var scriptPath = Path.Combine(_skillsDirectory, "india-scanner", "orb_15m.py");
-        var args = $"\"{scriptPath}\" --min-price {minPrice} --min-turnover {minTurnover} --json";
+        var args = $"\"{scriptPath}\" --min-price {minPrice} --min-turnover {minTurnover} --range-minutes 5 --json";
         if (!string.IsNullOrWhiteSpace(symbols))
         {
             args += $" --symbols \"{symbols}\"";

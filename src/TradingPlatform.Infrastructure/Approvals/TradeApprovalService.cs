@@ -57,6 +57,7 @@ public class TradeApprovalService(
                 ? (request.IndicativePrice - request.StopLoss.Value) * request.Quantity
                 : null),
             Reason = request.Reason,
+            StrategyTag = request.StrategyTag,
             ApprovalDeadlineUtc = deadline,
             Status = ApprovalStatus.Pending,
             IdempotencyKey = Guid.NewGuid()

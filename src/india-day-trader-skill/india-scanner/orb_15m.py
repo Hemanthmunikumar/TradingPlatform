@@ -48,7 +48,7 @@ def compute_rsi(closes, period=14):
 
 
 def scan_symbol_orb(args_tuple):
-    sym, min_price, min_turnover = args_tuple
+    sym, min_price, min_turnover, range_minutes = args_tuple
     headers = {"User-Agent": "Mozilla/5.0"}
     url = f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}.NS?interval=5m&range=5d"
     try:
@@ -79,9 +79,10 @@ def scan_symbol_orb(args_tuple):
 
         latest_day = bars[-1][0].date()
         day_bars = [b for b in bars if b[0].date() == latest_day]
-        # 15-min Opening Range: 09:15, 09:20, 09:25 bars (09:15 <= t < 09:30)
-        or_bars = [b for b in day_bars if (b[0].hour == 9 and 15 <= b[0].minute < 30)]
-        post_or_bars = [b for b in day_bars if (b[0].hour > 9 or (b[0].hour == 9 and b[0].minute >= 30))]
+        # Opening Range: 09:15 to 09:15 + range_minutes (default 5m: 09:15-09:20 IST)
+        or_end_min = 15 + range_minutes
+        or_bars = [b for b in day_bars if (b[0].hour == 9 and 15 <= b[0].minute < or_end_min)]
+        post_or_bars = [b for b in day_bars if (b[0].hour > 9 or (b[0].hour == 9 and b[0].minute >= or_end_min))]
 
         if not or_bars or not post_or_bars:
             return None
@@ -98,8 +99,9 @@ def scan_symbol_orb(args_tuple):
             return None
 
         prev_close = float(meta.get("chartPreviousClose") or meta.get("previousClose") or day_bars[0][1])
-        # True 15m ORB breakout: last completed 5m bar closed above ORB High AND stock is green on the day
-        if last_bar[4] <= or_high or price <= prev_close:
+        # True ORB breakout: price holding above OR High with recent 5m bar closing above OR High AND green on day
+        recent_closed_above = any(b[4] > or_high for b in post_or_bars[-2:])
+        if not (recent_closed_above and price > or_high and price > prev_close):
             return None
 
         all_closes = [b[4] for b in bars[-40:]]
@@ -110,7 +112,9 @@ def scan_symbol_orb(args_tuple):
         return {
             "symbol": sym,
             "exchange": "NSE",
-            "setups": [f"15m ORB > ₹{or_high:.2f}"],
+            "setups": [f"{range_minutes}m ORB > ₹{or_high:.2f}"],
+            "or_high": round(or_high, 2),
+            "or_low": round(or_low, 2),
             "price": price,
             "prev_close": round(prev_close, 2),
             "rsi": rsi,
@@ -125,17 +129,18 @@ def scan_symbol_orb(args_tuple):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Real 15-Minute Opening Range Breakout Scanner")
+    ap = argparse.ArgumentParser(description="Real 5-Minute Opening Range Breakout Scanner")
     ap.add_argument("--symbols", type=str, default="")
     ap.add_argument("--min-price", type=int, default=300)
     ap.add_argument("--min-turnover", type=int, default=50000000)
+    ap.add_argument("--range-minutes", type=int, default=5)
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
 
     syms = [s.strip().upper() for s in args.symbols.split(",") if s.strip()] if args.symbols else load_fo_universe(limit=50)
     hits = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
-        for res in pool.map(scan_symbol_orb, [(s, args.min_price, args.min_turnover) for s in syms]):
+        for res in pool.map(scan_symbol_orb, [(s, args.min_price, args.min_turnover, args.range_minutes) for s in syms]):
             if res is not None:
                 hits.append(res)
 

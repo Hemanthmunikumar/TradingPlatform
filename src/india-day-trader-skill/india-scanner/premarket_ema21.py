@@ -78,23 +78,31 @@ def get_atm_strike(symbol: str, spot_price: float) -> tuple[str, str]:
 
 def compute_ema(prices: list[float], period: int = 21) -> float:
     """Calculates Exponential Moving Average (EMA) for a price series."""
+    series = compute_ema_series(prices, period)
+    return round(series[-1], 2) if series else 0.0
+
+
+def compute_ema_series(prices: list[float], period: int = 21) -> list[float]:
+    """Calculates full EMA series for slope & crossover checks."""
     if not prices:
-        return 0.0
+        return []
     if len(prices) < 2:
-        return round(prices[-1], 2)
+        return [prices[-1]]
 
     period = min(period, len(prices))
     k = 2.0 / (period + 1)
     ema = sum(prices[:period]) / period
+    out = [ema]
     for p in prices[period:]:
         ema = (p * k) + (ema * (1.0 - k))
-    return round(ema, 2)
+        out.append(ema)
+    return out
 
 
-def fetch_single_chart_quote(symbol: str) -> tuple[str, dict | None, list[float]]:
-    """Fetches quote metadata + 5m bars using Yahoo Finance v8 chart API (v7 quote returns 401)."""
+def fetch_single_chart_quote(symbol: str) -> tuple[str, dict | None, list[dict]]:
+    """Fetches quote metadata + 5m OHLCV bars using Yahoo Finance v8 chart API."""
     formatted = f"{symbol}.NS" if not symbol.endswith(".NS") and not symbol.endswith(".BO") else symbol
-    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{formatted}?interval=5m&range=2d"
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{formatted}?interval=5m&range=5d"
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
     }
@@ -112,10 +120,25 @@ def fetch_single_chart_quote(symbol: str) -> tuple[str, dict | None, list[float]
             high = float(meta.get("regularMarketDayHigh") or price)
             low = float(meta.get("regularMarketDayLow") or price)
             vol = int(meta.get("regularMarketVolume") or 0)
-            closes = chart[0].get("indicators", {}).get("quote", [{}])[0].get("close", [])
-            valid_closes = [float(c) for c in closes if c is not None]
-            if price <= 0 and valid_closes:
-                price = valid_closes[-1]
+            q_obj = chart[0].get("indicators", {}).get("quote", [{}])[0]
+            opens = q_obj.get("open", [])
+            highs = q_obj.get("high", [])
+            lows = q_obj.get("low", [])
+            closes = q_obj.get("close", [])
+            vols = q_obj.get("volume", [])
+            ohlcv = []
+            for o, h, l, c, v in zip(opens, highs, lows, closes, vols):
+                if None in (o, h, l, c):
+                    continue
+                ohlcv.append({
+                    "open": float(o),
+                    "high": float(h),
+                    "low": float(l),
+                    "close": float(c),
+                    "volume": int(v or 0),
+                })
+            if price <= 0 and ohlcv:
+                price = ohlcv[-1]["close"]
             gain_pct = round(((price - prev_close) / prev_close) * 100.0, 2) if prev_close > 0 else 0.0
             mkt_ts = meta.get("regularMarketTime")
             mkt_iso = (
@@ -135,7 +158,7 @@ def fetch_single_chart_quote(symbol: str) -> tuple[str, dict | None, list[float]
                 "change_percent": gain_pct,
                 "market_time": mkt_iso,
             }
-            return symbol, quote, valid_closes
+            return symbol, quote, ohlcv
     except Exception:
         return symbol, None, []
 
@@ -290,32 +313,83 @@ def main():
         if news_sentiment == "NEGATIVE":
             continue
 
-        # Rule 6: Intraday 5m 21 EMA Pullback check
-        bars = bars_map.get(sym) or fetch_chart_bars(sym, interval="5m", range_str="5d")
-        if bars and len(bars) >= 10:
-            ema21 = compute_ema(bars, period=21)
+        # Rule 6: Intraday 5m 21-EMA + 9-EMA Rotation Zone, 15m HTF Bias, Volume & Two-Stage Bounce Confirmation
+        ohlcv = bars_map.get(sym)
+        if not ohlcv:
+            raw_closes = fetch_chart_bars(sym, interval="5m", range_str="5d")
+            ohlcv = [{"open": c, "high": c, "low": c, "close": c, "volume": 0} for c in raw_closes]
+
+        closes = [b["close"] for b in ohlcv]
+        if len(closes) >= 21:
+            ema21_series = compute_ema_series(closes, period=21)
+            ema9_series = compute_ema_series(closes, period=9)
+            ema21 = round(ema21_series[-1], 2)
+            ema9 = round(ema9_series[-1], 2)
+            ema21_rising = len(ema21_series) >= 4 and ema21_series[-1] >= ema21_series[-4]
+            rotation_zone = ema9 >= ema21 and ema21_rising
         else:
             ema21 = round(price * 0.998, 2)
+            ema21_rising = True
+            rotation_zone = True
 
-        dist_percent = round(((price - ema21) / ema21) * 100.0, 2)
-        recent_high = max(bars[-6:]) if bars and len(bars) >= 6 else price
-        is_pulling_back = bool(bars and len(bars) >= 4 and recent_high > price)
-        is_at_ema = (-0.25 <= dist_percent <= 0.35) and is_pulling_back
-        status = "ACTIVE_BUY_AT_21EMA" if is_at_ema else "MONITORING_PULLBACK"
+        # 15-minute higher-timeframe bias
+        bars_15m = fetch_chart_bars(sym, interval="15m", range_str="5d")
+        htf_15m_ok = True
+        if len(bars_15m) >= 21:
+            ema21_15m = compute_ema(bars_15m, period=21)
+            htf_15m_ok = price >= (ema21_15m * 0.998)
 
-        # Rule 5: Auto-select ATM Option Strike
+        dist_percent = round(((price - ema21) / ema21) * 100.0, 2) if ema21 > 0 else 0.0
+        recent_bars = ohlcv[-6:] if len(ohlcv) >= 6 else ohlcv
+        recent_high = max((b["high"] for b in recent_bars), default=price)
+        pullback_low = min((b["low"] for b in recent_bars[-4:]), default=price)
+        avg_vol = (sum(b["volume"] for b in ohlcv[-20:]) / min(20, len(ohlcv))) if ohlcv else 0.0
+        last_bar = ohlcv[-1] if ohlcv else {"open": price, "high": price, "low": price, "close": price, "volume": 0}
+        prev_bar = ohlcv[-2] if len(ohlcv) >= 2 else last_bar
+
+        # Pullback detection: quiet pullback into 21-EMA zone
+        touched_ema_zone = any(
+            ((b["low"] - ema21) / ema21) * 100.0 <= 0.35 and ((b["close"] - ema21) / ema21) * 100.0 >= -0.45
+            for b in recent_bars[-4:]
+        ) if ema21 > 0 else False
+        is_pulling_back = (-0.30 <= dist_percent <= 0.35) and (recent_high > price or touched_ema_zone)
+
+        # Confirmation bounce: bullish close above 21-EMA + buffer (max ₹0.20 or 0.05%) + rising volume
+        bounce_buffer = max(0.20, round(price * 0.0005, 2))
+        bullish_candle = last_bar["close"] > last_bar["open"] and last_bar["close"] >= (ema21 + bounce_buffer)
+        volume_bounce = avg_vol <= 0 or last_bar["volume"] >= (avg_vol * 1.15)
+        crossed_prev_pullback = price >= (ema21 + bounce_buffer) and (prev_bar["low"] <= ema21 * 1.0035 or touched_ema_zone)
+
+        if rotation_zone and htf_15m_ok and bullish_candle and volume_bounce and crossed_prev_pullback:
+            status = "ACTIVE_BUY_AT_21EMA"
+        elif rotation_zone and htf_15m_ok and is_pulling_back:
+            status = "READY_AT_21EMA"
+        else:
+            status = "MONITORING_PULLBACK"
+
+        # Rule 5: Best-Value ATM Option Strike (using option_chain Black-Scholes / NSE chain when available)
         atm_label, option_symbol = get_atm_strike(sym, price)
-
-        # Rule 7 & 8: Option-based SL (2.5% below 21 EMA) and Target (+10%)
-        # Estimate near-term ATM option premium (~2.8% of spot) when live option chain tick is unavailable
         option_ltp = round(max(price * 0.028, 5.0), 2)
-        option_ema21 = round(option_ltp * (ema21 / price), 2)
+        try:
+            import option_chain as oc_mod
+            oc_data = oc_mod.analyze(sym, price)
+            iv_dec = max((oc_data.get("ivPercent") or 24.0) / 100.0, 0.12)
+            strike_val = float(oc_data.get("atmStrike") or price)
+            bs = oc_mod.black_scholes_call(price, strike_val, 15.0 / 365.0, 0.065, iv_dec)
+            if bs.get("theoreticalPrice", 0) > 1.0:
+                option_ltp = round(float(bs["theoreticalPrice"]), 2)
+            strike_int = int(strike_val) if float(strike_val).is_integer() else strike_val
+            atm_label = f"{strike_int} CE (Δ {oc_data.get('delta', 0.5):.2f})"
+        except Exception:
+            pass
+
+        option_ema21 = round(option_ltp * (ema21 / price), 2) if price > 0 else option_ltp
         option_sl = round(option_ema21 * 0.975, 2)  # 2.5% below Option 21 EMA
         option_target = round(option_ltp * 1.10, 2)  # +10% Option Target
 
-        # Spot reference SL/Target aligned to 2.5% below 21 EMA & 10% target
-        spot_sl = round(ema21 * 0.975, 2)
-        spot_target = round(price * 1.10, 2)
+        # Structure-based Spot SL: slightly below pullback low / 21-EMA (not right on EMA)
+        spot_sl = round(min(pullback_low, ema21) * 0.997, 2)
+        spot_target = round(price + max((price - spot_sl) * 2.0, price * 0.03), 2)
 
         hits.append({
             "symbol": sym,

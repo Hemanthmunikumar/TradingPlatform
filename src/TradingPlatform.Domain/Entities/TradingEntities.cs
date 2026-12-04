@@ -52,6 +52,7 @@ public class PendingTradeApproval : BaseEntity, IAggregateRoot, IMustHaveTenant
     public decimal? Target { get; set; }
     public decimal? RiskAmount { get; set; }
     public string Reason { get; set; } = string.Empty;
+    public string? StrategyTag { get; set; }
 
     public DateTime ApprovalDeadlineUtc { get; set; }
     public ApprovalStatus Status { get; set; } = ApprovalStatus.Pending;

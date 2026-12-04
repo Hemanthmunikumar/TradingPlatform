@@ -77,6 +77,12 @@ export interface AccountConfigurationDto {
   intradayFoOnly?: boolean;
   intradayMinPrice?: number;
   intradayTimeWindowEnabled?: boolean;
+  enableEma21AutoOrders?: boolean;
+  ema21MaxOrdersPerDay?: number;
+  enableOrb5mAutoOrders?: boolean;
+  orb5mMaxOrdersPerDay?: number;
+  enableStrongBuyAutoOrders?: boolean;
+  strongBuyMaxOrdersPerDay?: number;
   deliveryMinVolume?: number;
   deliveryStopLossPercent?: number;
   deliveryTargetPercent?: number;
@@ -95,7 +101,7 @@ export interface PreMarket21EmaSignalDto {
   volume: number;
   ema21: number;
   distanceToEmaPercent: number;
-  status: 'ACTIVE_BUY_AT_21EMA' | 'MONITORING_PULLBACK';
+  status: 'ACTIVE_BUY_AT_21EMA' | 'READY_AT_21EMA' | 'MONITORING_PULLBACK';
   suggestedAtmOption: string;
   stopLoss: number;
   targetPrice: number;

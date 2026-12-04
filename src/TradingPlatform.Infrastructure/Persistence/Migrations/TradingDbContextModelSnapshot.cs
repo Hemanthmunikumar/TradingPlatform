@@ -110,6 +110,22 @@ namespace TradingPlatform.Infrastructure.Persistence.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("intraday_min_volume");
 
+                    b.Property<int>("Ema21MaxOrdersPerDay")
+                        .HasColumnType("integer")
+                        .HasColumnName("ema21_max_orders_per_day");
+
+                    b.Property<bool>("EnableEma21AutoOrders")
+                        .HasColumnType("boolean")
+                        .HasColumnName("enable_ema21_auto_orders");
+
+                    b.Property<bool>("EnableOrb5mAutoOrders")
+                        .HasColumnType("boolean")
+                        .HasColumnName("enable_orb5m_auto_orders");
+
+                    b.Property<bool>("EnableStrongBuyAutoOrders")
+                        .HasColumnType("boolean")
+                        .HasColumnName("enable_strong_buy_auto_orders");
+
                     b.Property<bool>("IntradayFoOnly")
                         .HasColumnType("boolean")
                         .HasColumnName("intraday_fo_only");
@@ -118,6 +134,14 @@ namespace TradingPlatform.Infrastructure.Persistence.Migrations
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)")
                         .HasColumnName("intraday_min_price");
+
+                    b.Property<int>("Orb5mMaxOrdersPerDay")
+                        .HasColumnType("integer")
+                        .HasColumnName("orb5m_max_orders_per_day");
+
+                    b.Property<int>("StrongBuyMaxOrdersPerDay")
+                        .HasColumnType("integer")
+                        .HasColumnName("strong_buy_max_orders_per_day");
 
                     b.Property<bool>("IntradayTimeWindowEnabled")
                         .HasColumnType("boolean")
@@ -968,6 +992,11 @@ namespace TradingPlatform.Infrastructure.Persistence.Migrations
                     b.Property<string>("DecisionReason")
                         .HasColumnType("text")
                         .HasColumnName("decision_reason");
+
+                    b.Property<string>("StrategyTag")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("strategy_tag");
 
                     b.Property<Guid>("IdempotencyKey")
                         .HasColumnType("uuid")

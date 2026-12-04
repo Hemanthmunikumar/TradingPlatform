@@ -139,7 +139,7 @@ export const AiMarketExpertPage: React.FC = () => {
   const [isSyncingBroker, setIsSyncingBroker] = useState(false);
   const [isSimulating, setIsSimulating] = useState(false);
   const [simMessage, setSimMessage] = useState<string | null>(null);
-  const [filterAction, setFilterAction] = useState<string>('ALL');
+  const [filterAction, setFilterAction] = useState<string>('STRONG_BUY');
   const [approvalDurationSeconds, setApprovalDurationSeconds] = useState<number>(60);
   const [isScannersDropdownOpen, setIsScannersDropdownOpen] = useState(false);
   const [specialMonitorError, setSpecialMonitorError] = useState<string | null>(null);
@@ -690,7 +690,7 @@ export const AiMarketExpertPage: React.FC = () => {
               <Zap size={16} className={['premarket', 'orb', 'insiders', 'holdings'].includes(activeStrategyTab) ? 'text-amber-400' : 'text-slate-500'} />
               <span>
                 {activeStrategyTab === 'premarket' && 'Scanner: Pre-Market 21-EMA'}
-                {activeStrategyTab === 'orb' && 'Scanner: 15m ORB Breakouts'}
+                {activeStrategyTab === 'orb' && 'Scanner: 5m ORB Breakouts'}
                 {activeStrategyTab === 'insiders' && 'Scanner: SEBI Whale Deals'}
                 {activeStrategyTab === 'holdings' && 'Scanner: AI Multi-Model'}
                 {!['premarket', 'orb', 'insiders', 'holdings'].includes(activeStrategyTab) && 'Market Scanners'}
@@ -742,7 +742,7 @@ export const AiMarketExpertPage: React.FC = () => {
                   <div className="flex items-center gap-2.5">
                     <BarChart3 size={16} className="text-sky-400 shrink-0" />
                     <div>
-                      <p className="font-semibold text-white">15m ORB Breakouts</p>
+                      <p className="font-semibold text-white">5m ORB Breakouts</p>
                       <p className="text-[10px] text-slate-400">Opening-Range NSE Hits</p>
                     </div>
                   </div>
@@ -822,7 +822,7 @@ export const AiMarketExpertPage: React.FC = () => {
             }`}
           >
             <BarChart3 size={13} className="text-sky-400" />
-            <span>15m ORB Breakouts</span>
+            <span>5m ORB Breakouts</span>
             <span className="font-mono text-[10px] px-1 rounded bg-slate-950 text-sky-400 border border-slate-800">
               {orbHits.length}
             </span>
@@ -1440,9 +1440,15 @@ export const AiMarketExpertPage: React.FC = () => {
                       <span className={`px-2.5 py-1 rounded-full text-xs font-bold border ${
                         sig.status === 'ACTIVE_BUY_AT_21EMA'
                           ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 animate-pulse'
-                          : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                          : sig.status === 'READY_AT_21EMA'
+                            ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                            : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
                       }`}>
-                        {sig.status === 'ACTIVE_BUY_AT_21EMA' ? '⚡ TOUCHED 21-EMA (ACTIVE BUY)' : 'MONITORING PULLBACK'}
+                        {sig.status === 'ACTIVE_BUY_AT_21EMA'
+                          ? '⚡ BOUNCE TRIGGERED (ACTIVE BUY)'
+                          : sig.status === 'READY_AT_21EMA'
+                            ? '👀 READY AT 21-EMA (WATCH)'
+                            : 'MONITORING PULLBACK'}
                       </span>
                       <p className="text-[10px] text-slate-400 font-mono mt-1">
                         Dist: {sig.distanceToEmaPercent > 0 ? `+${sig.distanceToEmaPercent}` : sig.distanceToEmaPercent}%

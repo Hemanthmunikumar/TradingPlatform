@@ -40,7 +40,8 @@ public record CreateTradeApprovalRequest(
     decimal? Target = null,
     decimal? RiskAmount = null,
     string Reason = "Strategy Signal Triggered",
-    int ApprovalDurationSeconds = 2
+    int ApprovalDurationSeconds = 2,
+    string? StrategyTag = null
 );
 
 public record ApprovalDecisionResultDto(

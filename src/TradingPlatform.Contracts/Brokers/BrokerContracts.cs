@@ -103,7 +103,13 @@ public record AccountConfigurationDto(
     int DeliveryMaxPositions = 10,
     bool IntradayFoOnly = true,
     decimal IntradayMinPrice = 300m,
-    bool IntradayTimeWindowEnabled = true
+    bool IntradayTimeWindowEnabled = true,
+    bool EnableEma21AutoOrders = true,
+    int Ema21MaxOrdersPerDay = 3,
+    bool EnableOrb5mAutoOrders = true,
+    int Orb5mMaxOrdersPerDay = 4,
+    bool EnableStrongBuyAutoOrders = true,
+    int StrongBuyMaxOrdersPerDay = 2
 );
 
 public record UpdateAccountConfigurationRequest(
@@ -135,5 +141,11 @@ public record UpdateAccountConfigurationRequest(
     int? DeliveryMaxPositions = null,
     bool? IntradayFoOnly = null,
     decimal? IntradayMinPrice = null,
-    bool? IntradayTimeWindowEnabled = null
+    bool? IntradayTimeWindowEnabled = null,
+    bool? EnableEma21AutoOrders = null,
+    int? Ema21MaxOrdersPerDay = null,
+    bool? EnableOrb5mAutoOrders = null,
+    int? Orb5mMaxOrdersPerDay = null,
+    bool? EnableStrongBuyAutoOrders = null,
+    int? StrongBuyMaxOrdersPerDay = null
 );

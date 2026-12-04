@@ -61,6 +61,12 @@ export const AccountSettingsPage: React.FC = () => {
     intradayFoOnly: true,
     intradayMinPrice: 300,
     intradayTimeWindowEnabled: true,
+    enableEma21AutoOrders: true,
+    ema21MaxOrdersPerDay: 3,
+    enableOrb5mAutoOrders: true,
+    orb5mMaxOrdersPerDay: 4,
+    enableStrongBuyAutoOrders: true,
+    strongBuyMaxOrdersPerDay: 2,
     deliveryMinVolume: 50000,
     deliveryStopLossPercent: 4.0,
     deliveryTargetPercent: 10.0,
@@ -103,6 +109,12 @@ export const AccountSettingsPage: React.FC = () => {
               intradayFoOnly: c.intradayFoOnly ?? true,
               intradayMinPrice: c.intradayMinPrice ?? 300,
               intradayTimeWindowEnabled: c.intradayTimeWindowEnabled ?? true,
+              enableEma21AutoOrders: c.enableEma21AutoOrders ?? true,
+              ema21MaxOrdersPerDay: c.ema21MaxOrdersPerDay ?? 3,
+              enableOrb5mAutoOrders: c.enableOrb5mAutoOrders ?? true,
+              orb5mMaxOrdersPerDay: c.orb5mMaxOrdersPerDay ?? 4,
+              enableStrongBuyAutoOrders: c.enableStrongBuyAutoOrders ?? true,
+              strongBuyMaxOrdersPerDay: c.strongBuyMaxOrdersPerDay ?? 2,
               deliveryMinVolume: c.deliveryMinVolume ?? 50000,
               deliveryStopLossPercent: c.deliveryStopLossPercent ?? 4.0,
               deliveryTargetPercent: c.deliveryTargetPercent ?? 10.0,
@@ -208,23 +220,29 @@ export const AccountSettingsPage: React.FC = () => {
           ...prev,
           ...d,
           allowedTradingSegment: d.allowedTradingSegment || 'Both',
-          intradayMinVolume: d.intradayMinVolume ?? 20000,
-          intradayStopLossPercent: d.intradayStopLossPercent ?? 2.0,
-          intradayTargetPercent: d.intradayTargetPercent ?? 5.0,
-          intradayMaxCapitalAllocation: d.intradayMaxCapitalAllocation ?? 500000,
-          intradayMaxOrderValue: d.intradayMaxOrderValue ?? 50000,
-          intradayDailyLossLimit: d.intradayDailyLossLimit ?? 10000,
-          intradayMaxPositions: d.intradayMaxPositions ?? 5,
+          intradayMinVolume: d.intradayMinVolume ?? 100000,
+          intradayStopLossPercent: d.intradayStopLossPercent ?? 1.5,
+          intradayTargetPercent: d.intradayTargetPercent ?? 3.0,
+          intradayMaxCapitalAllocation: d.intradayMaxCapitalAllocation ?? 200000,
+          intradayMaxOrderValue: d.intradayMaxOrderValue ?? 40000,
+          intradayDailyLossLimit: d.intradayDailyLossLimit ?? 5000,
+          intradayMaxPositions: d.intradayMaxPositions ?? 4,
           intradayFoOnly: d.intradayFoOnly ?? true,
           intradayMinPrice: d.intradayMinPrice ?? 300,
           intradayTimeWindowEnabled: d.intradayTimeWindowEnabled ?? true,
-          deliveryMinVolume: d.deliveryMinVolume ?? 50000,
+          enableEma21AutoOrders: d.enableEma21AutoOrders ?? true,
+          ema21MaxOrdersPerDay: d.ema21MaxOrdersPerDay ?? 3,
+          enableOrb5mAutoOrders: d.enableOrb5mAutoOrders ?? true,
+          orb5mMaxOrdersPerDay: d.orb5mMaxOrdersPerDay ?? 4,
+          enableStrongBuyAutoOrders: d.enableStrongBuyAutoOrders ?? true,
+          strongBuyMaxOrdersPerDay: d.strongBuyMaxOrdersPerDay ?? 2,
+          deliveryMinVolume: d.deliveryMinVolume ?? 100000,
           deliveryStopLossPercent: d.deliveryStopLossPercent ?? 4.0,
           deliveryTargetPercent: d.deliveryTargetPercent ?? 10.0,
           deliveryMaxCapitalAllocation: d.deliveryMaxCapitalAllocation ?? 500000,
-          deliveryMaxOrderValue: d.deliveryMaxOrderValue ?? 100000,
-          deliveryDailyLossLimit: d.deliveryDailyLossLimit ?? 20000,
-          deliveryMaxPositions: d.deliveryMaxPositions ?? 10,
+          deliveryMaxOrderValue: d.deliveryMaxOrderValue ?? 75000,
+          deliveryDailyLossLimit: d.deliveryDailyLossLimit ?? 15000,
+          deliveryMaxPositions: d.deliveryMaxPositions ?? 8,
         }));
         setSuccessMsg('All Intraday, Delivery, and Safety configurations saved successfully.');
       } else {
@@ -256,6 +274,53 @@ export const AccountSettingsPage: React.FC = () => {
     } finally {
       setIsLinkingTelegram(false);
     }
+  };
+
+  const handleResetSafeDefaults = (scope: 'intraday' | 'delivery' | 'all') => {
+    setConfig((prev) => ({
+      ...prev,
+      ...(scope === 'intraday' || scope === 'all'
+        ? {
+            intradayMinVolume: 100000,
+            intradayStopLossPercent: 1.5,
+            intradayTargetPercent: 3.0,
+            intradayMaxCapitalAllocation: 200000,
+            intradayMaxOrderValue: 40000,
+            intradayDailyLossLimit: 5000,
+            intradayMaxPositions: 4,
+            intradayFoOnly: true,
+            intradayMinPrice: 300,
+            intradayTimeWindowEnabled: true,
+            enableEma21AutoOrders: true,
+            ema21MaxOrdersPerDay: 3,
+            enableOrb5mAutoOrders: true,
+            orb5mMaxOrdersPerDay: 4,
+            enableStrongBuyAutoOrders: true,
+            strongBuyMaxOrdersPerDay: 2,
+          }
+        : {}),
+      ...(scope === 'delivery' || scope === 'all'
+        ? {
+            deliveryMinVolume: 100000,
+            deliveryStopLossPercent: 4.0,
+            deliveryTargetPercent: 10.0,
+            deliveryMaxCapitalAllocation: 500000,
+            deliveryMaxOrderValue: 75000,
+            deliveryDailyLossLimit: 15000,
+            deliveryMaxPositions: 8,
+          }
+        : {}),
+      ...(scope === 'all'
+        ? {
+            maxRiskPerTradePercent: 1.0,
+            stopLossRequired: true,
+            approvalDurationSeconds: 60,
+          }
+        : {}),
+    }));
+    setSuccessMsg(
+      `Loaded recommended safe ${scope === 'all' ? 'Intraday + Delivery' : scope} defaults. Click "Save All Intraday & Delivery Rules" to apply.`
+    );
   };
 
   const handleSendTelegram = async () => {
@@ -866,6 +931,63 @@ export const AccountSettingsPage: React.FC = () => {
           </div>
         </div>
 
+        {/* Section 4B: Strategy Auto-Order Toggles & Daily Max Orders */}
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-sm space-y-4">
+          <div className="pb-3 border-b border-slate-800">
+            <h3 className="text-sm font-bold text-white uppercase tracking-wider">
+              Strategy Auto-Order Controls &amp; Daily Limits
+            </h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Enable or disable automatic order approvals per strategy and cap daily orders. Telegram alerts always send all valid signals even when auto-orders are OFF or the daily cap is reached.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {[
+              {
+                title: '21-EMA Pullback (1–2.5%)',
+                enabledKey: 'enableEma21AutoOrders' as const,
+                maxKey: 'ema21MaxOrdersPerDay' as const,
+                defaultMax: 3,
+              },
+              {
+                title: '5m ORB Breakout (09:15–09:20)',
+                enabledKey: 'enableOrb5mAutoOrders' as const,
+                maxKey: 'orb5mMaxOrdersPerDay' as const,
+                defaultMax: 4,
+              },
+              {
+                title: 'AI Strong Buy',
+                enabledKey: 'enableStrongBuyAutoOrders' as const,
+                maxKey: 'strongBuyMaxOrdersPerDay' as const,
+                defaultMax: 2,
+              },
+            ].map((item) => (
+              <div key={item.enabledKey} className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5">
+                <label className="flex items-center justify-between gap-2 cursor-pointer">
+                  <span className="text-xs font-bold text-slate-200">{item.title}</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(config[item.enabledKey] ?? true)}
+                    onChange={(e) => setConfig({ ...config, [item.enabledKey]: e.target.checked })}
+                    className="w-4 h-4 rounded accent-sky-500"
+                  />
+                </label>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">Max Orders / Day</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={50}
+                    value={Number(config[item.maxKey] ?? item.defaultMax)}
+                    onChange={(e) => setConfig({ ...config, [item.maxKey]: Number(e.target.value) })}
+                    className="w-full px-3 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
         {/* Section 5: Kill Switch & Circuit Breaker */}
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-sm space-y-4">
           <div className="flex items-center justify-between pb-3 border-b border-slate-800">
@@ -896,8 +1018,31 @@ export const AccountSettingsPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Save Actions */}
-        <div className="flex items-center justify-end gap-3 pt-2">
+        {/* Save & Reset Safe Defaults Actions */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => handleResetSafeDefaults('intraday')}
+              className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 rounded-lg text-xs font-semibold transition"
+            >
+              Reset Intraday Defaults
+            </button>
+            <button
+              type="button"
+              onClick={() => handleResetSafeDefaults('delivery')}
+              className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 rounded-lg text-xs font-semibold transition"
+            >
+              Reset Delivery Defaults
+            </button>
+            <button
+              type="button"
+              onClick={() => handleResetSafeDefaults('all')}
+              className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 rounded-lg text-xs font-semibold transition"
+            >
+              Reset All Safe Defaults
+            </button>
+          </div>
           <button
             type="submit"
             disabled={isSaving}

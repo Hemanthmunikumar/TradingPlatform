@@ -40,6 +40,14 @@ public class AccountConfiguration : BaseEntity, IMustHaveTenant
     public decimal IntradayMinPrice { get; set; } = 300m;
     public bool IntradayTimeWindowEnabled { get; set; } = true;
 
+    // Strategy-Specific Auto-Order Toggles & Daily Max Orders
+    public bool EnableEma21AutoOrders { get; set; } = true;
+    public int Ema21MaxOrdersPerDay { get; set; } = 3;
+    public bool EnableOrb5mAutoOrders { get; set; } = true;
+    public int Orb5mMaxOrdersPerDay { get; set; } = 4;
+    public bool EnableStrongBuyAutoOrders { get; set; } = true;
+    public int StrongBuyMaxOrdersPerDay { get; set; } = 2;
+
     // Delivery Specific Configurations
     public int DeliveryMinVolume { get; set; } = 50000;
     public decimal DeliveryStopLossPercent { get; set; } = 4.0m;
