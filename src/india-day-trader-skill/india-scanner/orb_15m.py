@@ -117,17 +117,29 @@ def scan_symbol_orb(args_tuple):
         atm_label = f"{strike_int} CE"
         option_symbol = f"{sym}{expiry_tag}{strike_int}CE"
         option_ltp = round(max(price * 0.028, 5.0), 2)
+        total_ce_chg_oi = 0
+        total_pe_chg_oi = 0
+        call_oi_wall = None
+        bullish_oi_confirmed = False
+        oi_source = "black-scholes-fallback"
         try:
             import option_chain as oc_mod
             oc_data = oc_mod.analyze(sym, price)
             iv_dec = max((oc_data.get("ivPercent") or 24.0) / 100.0, 0.12)
             strike_val = float(oc_data.get("atmStrike") or strike)
             bs = oc_mod.black_scholes_call(price, strike_val, 15.0 / 365.0, 0.065, iv_dec)
-            if bs.get("theoreticalPrice", 0) > 1.0:
+            if oc_data.get("optionLtp") and float(oc_data["optionLtp"]) > 1.0:
+                option_ltp = round(float(oc_data["optionLtp"]), 2)
+            elif bs.get("theoreticalPrice", 0) > 1.0:
                 option_ltp = round(float(bs["theoreticalPrice"]), 2)
             s_int = int(strike_val) if float(strike_val).is_integer() else strike_val
             atm_label = f"{s_int} CE (Δ {oc_data.get('delta', 0.5):.2f})"
             option_symbol = f"{sym}{expiry_tag}{s_int}CE"
+            total_ce_chg_oi = int(oc_data.get("totalCeChgOi") or 0)
+            total_pe_chg_oi = int(oc_data.get("totalPeChgOi") or 0)
+            call_oi_wall = oc_data.get("callOiWall")
+            bullish_oi_confirmed = bool(oc_data.get("bullishOiConfirmed"))
+            oi_source = oc_data.get("source") or "black-scholes-fallback"
         except Exception:
             pass
 
@@ -149,6 +161,11 @@ def scan_symbol_orb(args_tuple):
             "option_ltp": option_ltp,
             "option_sl": round(option_ltp * 0.90, 2),
             "option_target": round(option_ltp * 1.20, 2),
+            "total_ce_chg_oi": total_ce_chg_oi,
+            "total_pe_chg_oi": total_pe_chg_oi,
+            "call_oi_wall": call_oi_wall,
+            "bullish_oi_confirmed": bullish_oi_confirmed,
+            "oi_source": oi_source,
             "timestamp": last_bar[0].astimezone(timezone.utc).isoformat(),
         }
     except Exception:

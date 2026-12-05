@@ -373,16 +373,28 @@ def main():
         # Rule 5: Best-Value ATM Option Strike (using option_chain Black-Scholes / NSE chain when available)
         atm_label, option_symbol = get_atm_strike(sym, price)
         option_ltp = round(max(price * 0.028, 5.0), 2)
+        total_ce_chg_oi = 0
+        total_pe_chg_oi = 0
+        call_oi_wall = None
+        bullish_oi_confirmed = False
+        oi_source = "black-scholes-fallback"
         try:
             import option_chain as oc_mod
             oc_data = oc_mod.analyze(sym, price)
             iv_dec = max((oc_data.get("ivPercent") or 24.0) / 100.0, 0.12)
             strike_val = float(oc_data.get("atmStrike") or price)
             bs = oc_mod.black_scholes_call(price, strike_val, 15.0 / 365.0, 0.065, iv_dec)
-            if bs.get("theoreticalPrice", 0) > 1.0:
+            if oc_data.get("optionLtp") and float(oc_data["optionLtp"]) > 1.0:
+                option_ltp = round(float(oc_data["optionLtp"]), 2)
+            elif bs.get("theoreticalPrice", 0) > 1.0:
                 option_ltp = round(float(bs["theoreticalPrice"]), 2)
             strike_int = int(strike_val) if float(strike_val).is_integer() else strike_val
             atm_label = f"{strike_int} CE (Δ {oc_data.get('delta', 0.5):.2f})"
+            total_ce_chg_oi = int(oc_data.get("totalCeChgOi") or 0)
+            total_pe_chg_oi = int(oc_data.get("totalPeChgOi") or 0)
+            call_oi_wall = oc_data.get("callOiWall")
+            bullish_oi_confirmed = bool(oc_data.get("bullishOiConfirmed"))
+            oi_source = oc_data.get("source") or "black-scholes-fallback"
         except Exception:
             pass
 
@@ -417,6 +429,11 @@ def main():
             "newsHeadline": news_headline,
             "strategy": "Pre-Market F&O 1-2.5% Uptrend + 21 EMA Pullback",
             "timeframe": "Intraday (5m / Pre-market)",
+            "totalCeChgOi": total_ce_chg_oi,
+            "totalPeChgOi": total_pe_chg_oi,
+            "callOiWall": call_oi_wall,
+            "bullishOiConfirmed": bullish_oi_confirmed,
+            "oiSource": oi_source,
             "timestamp": q.get("market_time") or datetime.now(timezone.utc).isoformat(),
         })
 

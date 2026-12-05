@@ -305,7 +305,7 @@ public class MarketMonitorHostedService(
                         sig.Symbol, sig.SpotPrice, slPrice, tgtPrice,
                         sig.OptionSymbol, oc.OptionLtp ?? sig.OptionLtp, sig.OptionStopLoss, sig.OptionTarget, oc);
 
-                    var oiTag = oc.BullishOiConfirmed ? " | OI: Bullish Chg-OI" : "";
+                    var oiTag = FormatOiChgTag(oc);
                     var wallTag = oc.CallOiWall.HasValue ? $" | Wall: ₹{oc.CallOiWall.Value:N0}" : "";
                     var (created, skipNote) = await TryCreateStrategyApprovalAsync(
                         db, approvals, activeAccount, monitorTodayStartUtc,
@@ -391,7 +391,7 @@ public class MarketMonitorHostedService(
                             hit.Symbol, hit.Price, slPrice, tgtPrice,
                             hit.OptionSymbol, oc.OptionLtp ?? hit.OptionLtp ?? 0m, hit.OptionStopLoss ?? 0m, hit.OptionTarget ?? 0m, oc);
 
-                        var oiTag = oc.BullishOiConfirmed ? " | OI: Bullish Chg-OI" : "";
+                        var oiTag = FormatOiChgTag(oc);
                         var wallTag = oc.CallOiWall.HasValue ? $" | Wall: ₹{oc.CallOiWall.Value:N0}" : "";
 
                         var (created, skipNote) = await TryCreateStrategyApprovalAsync(
@@ -467,6 +467,7 @@ public class MarketMonitorHostedService(
                             var slPrice = Math.Round(q.Price * slFactor, 2);
                             var tgtPrice = Math.Round(q.Price * tgtFactor, 2);
 
+                            var oiTag = FormatOiChgTag(oc);
                             var (created, skipNote) = await TryCreateStrategyApprovalAsync(
                                 db, approvals, activeAccount, monitorTodayStartUtc,
                                 strategyTag: "STRONG_BUY",
@@ -479,7 +480,7 @@ public class MarketMonitorHostedService(
                                 entryPrice: q.Price,
                                 stopLoss: slPrice,
                                 target: tgtPrice,
-                                reason: $"[EQUITY • AI STRONG BUY] {q.Symbol} (+{q.ChangePercent:F2}%) confirmed 5m momentum & volume surge (Δ {oc.Delta:F2}).",
+                                reason: $"[EQUITY • AI STRONG BUY] {q.Symbol} (+{q.ChangePercent:F2}%) confirmed 5m momentum & volume surge (Δ {oc.Delta:F2}){oiTag}.",
                                 durationSeconds: duration,
                                 ct: stoppingToken);
 
@@ -488,7 +489,7 @@ public class MarketMonitorHostedService(
                                 await tgBroadcast.SendToGroupAsync(
                                     $"🔥 <b>StrikeSutra AI STRONG BUY</b>\n" +
                                     $"<b>{q.Symbol}</b> @ ₹{q.Price:F2} (+{q.ChangePercent:F2}%)\n" +
-                                    $"Ref SL: ₹{slPrice:F2} | Ref Target: ₹{tgtPrice:F2} | ATM Δ: {oc.Delta:F2}" +
+                                    $"Ref SL: ₹{slPrice:F2} | Ref Target: ₹{tgtPrice:F2} | ATM Δ: {oc.Delta:F2}{oiTag}" +
                                     (created ? "" : $"\n<i>{skipNote}</i>"),
                                     stoppingToken);
                             }
@@ -505,6 +506,17 @@ public class MarketMonitorHostedService(
                 logger.LogError(ex, "Error inside MarketMonitorHostedService");
             }
         }
+    }
+
+    private static string FormatOiChgTag(OptionChainGreeksDto oc)
+    {
+        if (!string.Equals(oc.Source, "nse-live", StringComparison.OrdinalIgnoreCase))
+            return " | OI Chg: Live NSE pending";
+
+        var ceL = oc.TotalCeChgOi / 100000m;
+        var peL = oc.TotalPeChgOi / 100000m;
+        var badge = oc.BullishOiConfirmed ? " ✅" : "";
+        return $" | CE Chg: {ceL:+0.00;-0.00;0.00}L / PE Chg: {peL:+0.00;-0.00;0.00}L{badge}";
     }
 
     private static decimal? ParseOrbHigh(IReadOnlyList<string> setups)

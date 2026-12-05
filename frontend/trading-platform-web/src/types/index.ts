@@ -117,6 +117,11 @@ export interface PreMarket21EmaSignalDto {
   uptrendConfirmed?: boolean;
   newsSentiment?: 'POSITIVE' | 'NEUTRAL' | 'NEGATIVE';
   newsHeadline?: string;
+  totalCeChgOi?: number;
+  totalPeChgOi?: number;
+  callOiWall?: number | null;
+  bullishOiConfirmed?: boolean;
+  oiSource?: string;
 }
 
 export interface PreMarketScanResponse {
@@ -148,6 +153,11 @@ export interface IndiaOrbHitDto {
   optionLtp?: number;
   optionStopLoss?: number;
   optionTarget?: number;
+  totalCeChgOi?: number;
+  totalPeChgOi?: number;
+  callOiWall?: number | null;
+  bullishOiConfirmed?: boolean;
+  oiSource?: string;
 }
 
 export interface IndiaInsiderDealDto {

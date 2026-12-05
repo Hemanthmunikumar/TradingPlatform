@@ -99,7 +99,12 @@ public class IndiaDayTraderService(
                             s.TryGetProperty("optionTarget", out var optTgt) ? optTgt.GetDecimal() : 0m,
                             !s.TryGetProperty("uptrendConfirmed", out var up) || up.GetBoolean(),
                             s.TryGetProperty("newsSentiment", out var ns) ? ns.GetString() ?? "NEUTRAL" : "NEUTRAL",
-                            s.TryGetProperty("newsHeadline", out var nh) ? nh.GetString() ?? "" : ""
+                            s.TryGetProperty("newsHeadline", out var nh) ? nh.GetString() ?? "" : "",
+                            s.TryGetProperty("totalCeChgOi", out var tce) && tce.TryGetInt64(out var tceVal) ? tceVal : 0,
+                            s.TryGetProperty("totalPeChgOi", out var tpe) && tpe.TryGetInt64(out var tpeVal) ? tpeVal : 0,
+                            GetNullableDecimal(s, "callOiWall"),
+                            s.TryGetProperty("bullishOiConfirmed", out var boi) && boi.GetBoolean(),
+                            s.TryGetProperty("oiSource", out var ois) ? ois.GetString() ?? "black-scholes-fallback" : "black-scholes-fallback"
                         ));
                     }
                 }
@@ -220,7 +225,12 @@ public class IndiaDayTraderService(
                             h.TryGetProperty("option_symbol", out var optSym) ? optSym.GetString() : null,
                             GetNullableDecimal(h, "option_ltp"),
                             GetNullableDecimal(h, "option_sl"),
-                            GetNullableDecimal(h, "option_target")
+                            GetNullableDecimal(h, "option_target"),
+                            h.TryGetProperty("total_ce_chg_oi", out var tce) && tce.TryGetInt64(out var tceVal) ? tceVal : 0,
+                            h.TryGetProperty("total_pe_chg_oi", out var tpe) && tpe.TryGetInt64(out var tpeVal) ? tpeVal : 0,
+                            GetNullableDecimal(h, "call_oi_wall"),
+                            h.TryGetProperty("bullish_oi_confirmed", out var boi) && boi.GetBoolean(),
+                            h.TryGetProperty("oi_source", out var ois) ? ois.GetString() ?? "black-scholes-fallback" : "black-scholes-fallback"
                         ));
                     }
                 }

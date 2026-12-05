@@ -444,6 +444,44 @@ export const AiMarketExpertPage: React.FC = () => {
     }
   };
 
+  const renderOiChgBadge = (item: {
+    totalCeChgOi?: number;
+    totalPeChgOi?: number;
+    callOiWall?: number | null;
+    bullishOiConfirmed?: boolean;
+    oiSource?: string;
+  }) => {
+    if (item.oiSource !== 'nse-live') {
+      return (
+        <div className="px-2.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-[11px] text-slate-400 font-mono">
+          OI Chg: Live NSE feed pending
+        </div>
+      );
+    }
+    const ceL = ((item.totalCeChgOi ?? 0) / 100000).toFixed(2);
+    const peL = ((item.totalPeChgOi ?? 0) / 100000).toFixed(2);
+    return (
+      <div className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+        <div className="flex items-center gap-3">
+          <span className={(item.totalCeChgOi ?? 0) <= 0 ? 'text-emerald-300 font-bold' : 'text-rose-300'}>
+            Call OI Chg: {(item.totalCeChgOi ?? 0) > 0 ? `+${ceL}L` : `${ceL}L`}
+          </span>
+          <span className={(item.totalPeChgOi ?? 0) > 0 ? 'text-emerald-300 font-bold' : 'text-rose-300'}>
+            Put OI Chg: {(item.totalPeChgOi ?? 0) > 0 ? `+${peL}L` : `${peL}L`}
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          {item.bullishOiConfirmed && (
+            <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold">Bullish OI ✅</span>
+          )}
+          {item.callOiWall != null && (
+            <span className="text-amber-300">Wall: ₹{item.callOiWall}</span>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   const handleSimulateBuy = async (symbol: string = 'INFY') => {
     setIsSimulating(true);
     setSimMessage(null);
@@ -1508,6 +1546,8 @@ export const AiMarketExpertPage: React.FC = () => {
                     )}
                   </div>
 
+                  {renderOiChgBadge(sig)}
+
                   {/* Risk & Target (Configured from Account Risk Settings) */}
                   <div className="space-y-1 text-xs px-1">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
@@ -1647,6 +1687,8 @@ export const AiMarketExpertPage: React.FC = () => {
                       )}
                     </div>
                   )}
+
+                  {renderOiChgBadge(h)}
 
                   <div className="pt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800">
                     <span className="text-[11px] text-slate-400 flex items-center gap-1">

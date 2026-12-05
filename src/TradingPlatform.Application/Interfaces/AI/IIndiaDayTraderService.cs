@@ -23,7 +23,12 @@ public record PreMarket21EmaSignalDto(
     decimal OptionTarget = 0m,
     bool UptrendConfirmed = true,
     string NewsSentiment = "NEUTRAL",
-    string NewsHeadline = ""
+    string NewsHeadline = "",
+    long TotalCeChgOi = 0,
+    long TotalPeChgOi = 0,
+    decimal? CallOiWall = null,
+    bool BullishOiConfirmed = false,
+    string OiSource = "black-scholes-fallback"
 );
 
 public record PreMarketScanResponse(
@@ -54,7 +59,12 @@ public record IndiaOrbHitDto(
     string? OptionSymbol = null,
     decimal? OptionLtp = null,
     decimal? OptionStopLoss = null,
-    decimal? OptionTarget = null
+    decimal? OptionTarget = null,
+    long TotalCeChgOi = 0,
+    long TotalPeChgOi = 0,
+    decimal? CallOiWall = null,
+    bool BullishOiConfirmed = false,
+    string OiSource = "black-scholes-fallback"
 );
 
 public record IndiaInsiderDealDto(
