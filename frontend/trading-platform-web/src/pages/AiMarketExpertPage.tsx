@@ -191,63 +191,62 @@ export const AiMarketExpertPage: React.FC = () => {
     }
   };
 
-  const fetchData = async () => {
-    setIsLoading(true);
-    setSimMessage(null);
-    try {
-      const [syncRes, pmRes, orbRes, insiderRes, overviewRes, watchlistRes, specialDetailsRes, accountsRes, niftyRes] = await Promise.all([
-        apiClient.get<ApiResponse<BrokerSyncResponse>>('/ai/broker-sync'),
-        apiClient.get<ApiResponse<PreMarketScanResponse>>(`/ai/skills/premarket-21ema?minGain=${minGain}&maxGain=${maxGain}&minVolume=${minVolume}`),
-        apiClient.get<ApiResponse<IndiaOrbHitDto[]>>('/ai/skills/orb-breakouts'),
-        apiClient.get<ApiResponse<IndiaInsiderDealDto[]>>('/ai/skills/insider-deals?limit=15'),
-        apiClient.get<ApiResponse<AiAnalysisResultDto[]>>('/ai/overview?opportunitiesOnly=true'),
-        apiClient.get<ApiResponse<string[]>>('/ai/special-monitor'),
-        apiClient.get<ApiResponse<SpecialMonitorItemDto[]>>('/ai/special-monitor/details'),
-        apiClient.get<ApiResponse<any[]>>('/trading-accounts'),
-        apiClient.get<ApiResponse<any>>('/ai/skills/nifty-regime').catch(() => null),
-      ]);
-      if (niftyRes?.data?.success && niftyRes.data.data) {
-        setNiftyRegime(niftyRes.data.data);
-      }
+  const [tabLoading, setTabLoading] = useState<Record<string, boolean>>({});
 
-      if (syncRes.data.success && syncRes.data.data) {
-        setBrokerSyncData(syncRes.data.data);
-      }
-      if (pmRes.data.success && pmRes.data.data) {
-        setPremarketData(pmRes.data.data);
-        if (pmRes.data.data.stopLossPercent) setSlPercent(pmRes.data.data.stopLossPercent);
-        if (pmRes.data.data.targetPercent) setTgtPercent(pmRes.data.data.targetPercent);
-      }
-      setLastScannedAt(new Date().toISOString());
-      if (orbRes.data.success && orbRes.data.data) {
-        setOrbHits(orbRes.data.data);
-      }
-      if (insiderRes.data.success && insiderRes.data.data) {
-        setInsiderDeals(insiderRes.data.data);
-      }
-      if (overviewRes.data.success && overviewRes.data.data) {
-        setAnalyses(overviewRes.data.data);
-      }
-      if (watchlistRes.data.success && watchlistRes.data.data) {
-        setWatchlist(watchlistRes.data.data);
-      }
-      if (specialDetailsRes.data.success && specialDetailsRes.data.data) {
-        setSpecialMonitorItems(specialDetailsRes.data.data);
-      }
-      if (accountsRes.data.success && accountsRes.data.data) {
-        const active = accountsRes.data.data.find((a: any) => a.isActive) || accountsRes.data.data[0];
-        if (active?.configuration?.approvalDurationSeconds) {
-          setApprovalDurationSeconds(active.configuration.approvalDurationSeconds);
+  const fetchData = async () => {
+    setIsLoading(false);
+    setSimMessage(null);
+    setTabLoading({ brokerSync: true, specialMonitor: true, premarket: true, orb: true, insiders: true, holdings: true });
+
+    // Fire fast endpoints & heavy scanner endpoints independently for progressive rendering
+    apiClient.get<ApiResponse<any>>('/ai/skills/nifty-regime')
+      .then((res) => { if (res.data.success && res.data.data) setNiftyRegime(res.data.data); })
+      .catch(() => {});
+
+    apiClient.get<ApiResponse<any[]>>('/trading-accounts')
+      .then((res) => {
+        if (res.data.success && res.data.data) {
+          const active = res.data.data.find((a: any) => a.isActive) || res.data.data[0];
+          if (active?.configuration?.approvalDurationSeconds) setApprovalDurationSeconds(active.configuration.approvalDurationSeconds);
+          if (active?.configuration?.intradayMinVolume) setMinVolume(active.configuration.intradayMinVolume);
         }
-        if (active?.configuration?.intradayMinVolume) {
-          setMinVolume(active.configuration.intradayMinVolume);
+      })
+      .catch(() => {});
+
+    apiClient.get<ApiResponse<BrokerSyncResponse>>('/ai/broker-sync')
+      .then((res) => { if (res.data.success && res.data.data) setBrokerSyncData(res.data.data); })
+      .finally(() => setTabLoading((p) => ({ ...p, brokerSync: false })));
+
+    apiClient.get<ApiResponse<string[]>>('/ai/special-monitor')
+      .then((res) => { if (res.data.success && res.data.data) setWatchlist(res.data.data); })
+      .catch(() => {});
+
+    apiClient.get<ApiResponse<SpecialMonitorItemDto[]>>('/ai/special-monitor/details')
+      .then((res) => { if (res.data.success && res.data.data) setSpecialMonitorItems(res.data.data); })
+      .finally(() => setTabLoading((p) => ({ ...p, specialMonitor: false })));
+
+    apiClient.get<ApiResponse<PreMarketScanResponse>>(`/ai/skills/premarket-21ema?minGain=${minGain}&maxGain=${maxGain}&minVolume=${minVolume}`)
+      .then((res) => {
+        if (res.data.success && res.data.data) {
+          setPremarketData(res.data.data);
+          if (res.data.data.stopLossPercent) setSlPercent(res.data.data.stopLossPercent);
+          if (res.data.data.targetPercent) setTgtPercent(res.data.data.targetPercent);
+          setLastScannedAt(new Date().toISOString());
         }
-      }
-    } catch (err: any) {
-      console.error('Failed to load market strategy scans', err);
-    } finally {
-      setIsLoading(false);
-    }
+      })
+      .finally(() => setTabLoading((p) => ({ ...p, premarket: false })));
+
+    apiClient.get<ApiResponse<IndiaOrbHitDto[]>>('/ai/skills/orb-breakouts')
+      .then((res) => { if (res.data.success && res.data.data) setOrbHits(res.data.data); })
+      .finally(() => setTabLoading((p) => ({ ...p, orb: false })));
+
+    apiClient.get<ApiResponse<IndiaInsiderDealDto[]>>('/ai/skills/insider-deals?limit=15')
+      .then((res) => { if (res.data.success && res.data.data) setInsiderDeals(res.data.data); })
+      .finally(() => setTabLoading((p) => ({ ...p, insiders: false })));
+
+    apiClient.get<ApiResponse<AiAnalysisResultDto[]>>('/ai/overview?opportunitiesOnly=true')
+      .then((res) => { if (res.data.success && res.data.data) setAnalyses(res.data.data); })
+      .finally(() => setTabLoading((p) => ({ ...p, holdings: false })));
   };
 
   useEffect(() => {
@@ -381,7 +380,7 @@ export const AiMarketExpertPage: React.FC = () => {
     }
   };
 
-  const handleTriggerPreMarketBuy = async (signal: PreMarket21EmaSignalDto) => {
+  const handleTriggerPreMarketBuy = async (signal: PreMarket21EmaSignalDto, instrumentType: 'Equity' | 'Option' = 'Equity') => {
     setIsSimulating(true);
     setSimMessage(null);
     try {
@@ -391,11 +390,19 @@ export const AiMarketExpertPage: React.FC = () => {
         stopLoss: signal.stopLoss,
         targetPrice: signal.targetPrice,
         suggestedAtmOption: signal.suggestedAtmOption,
-        quantity: 10
+        quantity: instrumentType === 'Option' ? 1 : 10,
+        instrumentType,
+        strategyLabel: '21-EMA Pullback',
+        optionSymbol: signal.optionSymbol,
+        optionLtp: signal.optionLtp,
       });
       if (res.data.success) {
         if (res.data.data) window.dispatchEvent(new CustomEvent('approval-created', { detail: res.data.data }));
-        setSimMessage(`⚡ ${approvalDurationSeconds}s BUY Window Triggered for 10 shares of ${signal.symbol} @ ₹${signal.spotPrice}! ATM Option Strike: ${signal.suggestedAtmOption}. Observe countdown toast.`);
+        setSimMessage(
+          instrumentType === 'Option'
+            ? `⚡ ${approvalDurationSeconds}s [OPTION] BUY triggered for ${signal.optionSymbol} @ ₹${signal.optionLtp}!`
+            : `⚡ ${approvalDurationSeconds}s [EQUITY] BUY triggered for ${signal.symbol} @ ₹${signal.spotPrice}!`
+        );
       }
     } catch (err: any) {
       setSimMessage(`Failed to trigger buy: ${err.response?.data?.message || err.message}`);
@@ -404,7 +411,7 @@ export const AiMarketExpertPage: React.FC = () => {
     }
   };
 
-  const handleTriggerOrbBuy = async (hit: IndiaOrbHitDto) => {
+  const handleTriggerOrbBuy = async (hit: IndiaOrbHitDto, instrumentType: 'Equity' | 'Option' = 'Equity') => {
     setIsSimulating(true);
     setSimMessage(null);
     const slPrice = Number((hit.price * (1 - slPercent / 100)).toFixed(2));
@@ -415,12 +422,20 @@ export const AiMarketExpertPage: React.FC = () => {
         price: hit.price,
         stopLoss: slPrice,
         targetPrice: tgtPrice,
-        suggestedAtmOption: 'ORB 15m Breakout',
-        quantity: 10
+        suggestedAtmOption: hit.suggestedAtmOption || hit.setups[0] || '5m ORB',
+        quantity: instrumentType === 'Option' ? 1 : 10,
+        instrumentType,
+        strategyLabel: '5m ORB Breakout',
+        optionSymbol: hit.optionSymbol,
+        optionLtp: hit.optionLtp,
       });
       if (res.data.success) {
         if (res.data.data) window.dispatchEvent(new CustomEvent('approval-created', { detail: res.data.data }));
-        setSimMessage(`⚡ ${approvalDurationSeconds}s ORB BUY Window Triggered for 10 shares of ${hit.symbol} @ ₹${hit.price}! Watch countdown toast.`);
+        setSimMessage(
+          instrumentType === 'Option'
+            ? `⚡ ${approvalDurationSeconds}s [OPTION • 5m ORB] BUY triggered for ${hit.optionSymbol} @ ₹${hit.optionLtp}!`
+            : `⚡ ${approvalDurationSeconds}s [EQUITY • 5m ORB] BUY triggered for ${hit.symbol} @ ₹${hit.price}!`
+        );
       }
     } catch (err: any) {
       setSimMessage(`Failed to trigger ORB buy: ${err.response?.data?.message || err.message}`);
@@ -1529,13 +1544,23 @@ export const AiMarketExpertPage: React.FC = () => {
                         5-Stage Check
                       </button>
                       <button
-                        onClick={() => handleTriggerPreMarketBuy(sig)}
+                        onClick={() => handleTriggerPreMarketBuy(sig, 'Equity')}
                         disabled={isSimulating}
-                        className="flex items-center gap-1.5 px-3.5 py-1.5 bg-gradient-to-r from-amber-500 to-emerald-600 hover:from-amber-400 hover:to-emerald-500 text-white rounded-lg text-xs font-bold shadow-md transition"
+                        className="flex items-center gap-1 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold shadow-md transition"
                       >
                         <Zap size={13} />
-                        Trigger Buy (ATM Option + Equity)
+                        Buy Stock
                       </button>
+                      {sig.optionSymbol && (
+                        <button
+                          onClick={() => handleTriggerPreMarketBuy(sig, 'Option')}
+                          disabled={isSimulating}
+                          className="flex items-center gap-1 px-3 py-1.5 bg-gradient-to-r from-amber-500 to-sky-600 hover:from-amber-400 hover:to-sky-500 text-white rounded-lg text-xs font-bold shadow-md transition"
+                        >
+                          <Zap size={13} />
+                          Buy Option ({sig.suggestedAtmOption})
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1556,7 +1581,11 @@ export const AiMarketExpertPage: React.FC = () => {
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {orbHits.length === 0 ? (
+            {tabLoading.orb && orbHits.length === 0 ? (
+              <div className="col-span-full p-8 rounded-xl bg-slate-900 border border-slate-800 text-center text-sky-300 text-sm">
+                Scanning live 5m ORB breakouts...
+              </div>
+            ) : orbHits.length === 0 ? (
               <div className="col-span-full p-8 rounded-xl bg-slate-900 border border-slate-800 text-center text-slate-400 text-sm">
                 No active ORB breakouts detected at this moment.
               </div>
@@ -1633,13 +1662,23 @@ export const AiMarketExpertPage: React.FC = () => {
                         5-Stage Check
                       </button>
                       <button
-                        onClick={() => handleTriggerOrbBuy(h)}
+                        onClick={() => handleTriggerOrbBuy(h, 'Equity')}
                         disabled={isSimulating}
-                        className="flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-sky-500 to-emerald-600 hover:from-sky-400 hover:to-emerald-500 text-white rounded-lg text-xs font-bold shadow-md transition"
+                        className="flex items-center gap-1 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold shadow-md transition"
                       >
                         <Zap size={13} />
-                        {h.suggestedAtmOption ? 'Trigger Buy (ATM Option + Equity)' : 'Trigger Buy'}
+                        Buy Stock
                       </button>
+                      {h.optionSymbol && (
+                        <button
+                          onClick={() => handleTriggerOrbBuy(h, 'Option')}
+                          disabled={isSimulating}
+                          className="flex items-center gap-1 px-3 py-1.5 bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-400 hover:to-indigo-500 text-white rounded-lg text-xs font-bold shadow-md transition"
+                        >
+                          <Zap size={13} />
+                          Buy Option ({h.suggestedAtmOption})
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>

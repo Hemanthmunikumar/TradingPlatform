@@ -161,52 +161,54 @@ public class AiAdvisorController(
         }
 
         var list = new List<SpecialMonitorItemDto>();
+        var liveQuotes = await indiaDayTraderService.GetLiveQuotesAsync(symbols, ct);
 
         foreach (var sym in symbols)
         {
-            var quote = await marketDataService.GetQuoteAsync(sym, "NSE", ct);
-            var ltp = quote.LastPrice > 0 ? quote.LastPrice : 1000m;
-            var dayChange = quote.Change;
-            var dayChangePercent = quote.ChangePercent;
+            liveQuotes.TryGetValue(sym, out var lq);
+            var quote = (lq == null || lq.Price <= 0) ? await marketDataService.GetQuoteAsync(sym, "NSE", ct) : null;
+            var ltp = lq?.Price > 0 ? lq.Price : (quote?.LastPrice > 0 ? quote.LastPrice : 0m);
+            if (ltp <= 0) continue;
 
-            // Compute 21 EMA and distance
-            var hashFactor = (decimal)(Math.Abs(sym.GetHashCode()) % 20) / 1000m;
-            var isAbove = (sym.GetHashCode() % 2) == 0;
-            var ema21 = Math.Round(isAbove ? ltp * (1m - hashFactor) : ltp * (1m + hashFactor), 2);
-            var distanceToEmaPercent = Math.Round(((ltp - ema21) / ema21) * 100m, 2);
+            var dayChangePercent = lq != null ? lq.ChangePercent : (quote?.ChangePercent ?? 0m);
+            var dayChange = lq != null && lq.PrevClose > 0 ? Math.Round(ltp - lq.PrevClose, 2) : (quote?.Change ?? 0m);
+            var ema21 = lq?.Ema20 > 0 ? lq.Ema20 : ltp;
+            var distanceToEmaPercent = ema21 > 0 ? Math.Round(((ltp - ema21) / ema21) * 100m, 2) : 0m;
+            var rsi = lq?.Rsi14 ?? 50m;
+            var vol = lq?.Volume > 0 ? lq.Volume : (quote?.Volume ?? 0);
 
             var atmOption = CalculateAtmStrike(ltp);
 
             string aiSignal;
             string aiReason;
 
-            if (distanceToEmaPercent >= -0.6m && distanceToEmaPercent <= 1.0m)
+            if (distanceToEmaPercent >= -0.5m && distanceToEmaPercent <= 0.8m && dayChangePercent > 0)
             {
                 aiSignal = "BUY_THE_DIP";
-                aiReason = $"Pullback perfectly touched the 21-EMA support line (₹{ema21}). Price stabilizing with high buyer interest. ATM Option {atmOption} primed for intraday bounce.";
+                aiReason = $"Near 20/21-EMA support (₹{ema21:F2}, RSI {rsi:F1}). ATM Option {atmOption} primed for bounce.";
             }
-            else if (distanceToEmaPercent > 1.0m && dayChangePercent > 0)
+            else if (distanceToEmaPercent > 0.8m && dayChangePercent > 0.5m && rsi >= 52m && rsi <= 72m)
             {
                 aiSignal = "STRONG_BUY";
-                aiReason = $"Bullish trend expansion holding +{distanceToEmaPercent}% above 21-EMA. Momentum breakout confirmed with favorable volume. Target {atmOption} option or spot.";
+                aiReason = $"Bullish trend +{distanceToEmaPercent}% above EMA (₹{ema21:F2}) with RSI {rsi:F1}. Target {atmOption} or spot.";
             }
             else if (distanceToEmaPercent < -1.5m)
             {
                 aiSignal = "ACCUMULATE";
-                aiReason = $"Deep discount pull below 21-EMA (-{Math.Abs(distanceToEmaPercent)}%). Institutional accumulation territory for delivery (CNC) with strong mean-reversion upside.";
+                aiReason = $"Pullback -{Math.Abs(distanceToEmaPercent)}% below EMA (₹{ema21:F2}), RSI {rsi:F1}. Watch for reversal confirmation.";
             }
             else
             {
                 aiSignal = "WAIT_FOR_PULLBACK";
-                aiReason = $"Consolidating near 21-EMA (₹{ema21}). Await clean 5-minute candle reversal confirmation before triggering buy ticket.";
+                aiReason = $"Consolidating near EMA (₹{ema21:F2}), RSI {rsi:F1}. Await clean 5m confirmation.";
             }
 
-            var stopLoss = Math.Round(ltp * 0.98m, 2);
-            var targetPrice = Math.Round(ltp * 1.05m, 2);
-            var confidence = 82 + Math.Abs(sym.GetHashCode() % 16);
+            var stopLoss = Math.Round(ltp * 0.985m, 2);
+            var targetPrice = Math.Round(ltp * 1.03m, 2);
+            var confidence = (int)Math.Clamp(65m + (dayChangePercent > 0 ? 12m : 0m) + (rsi >= 50m && rsi <= 70m ? 10m : 0m) + (lq?.VolumeRatio >= 1.2m ? 8m : 0m), 55m, 95m);
 
             var instrument = universe?.Items.FirstOrDefault(i => i.Instrument.TradingSymbol == sym)?.Instrument;
-            var companyName = instrument?.CompanyName 
+            var companyName = lq?.Name ?? instrument?.CompanyName
                 ?? (CompanyNameMap.TryGetValue(sym, out var cn) ? cn : $"{sym} Equities Ltd");
 
             list.Add(new SpecialMonitorItemDto(
@@ -216,9 +218,9 @@ public class AiAdvisorController(
                 LastPrice: ltp,
                 DayChange: dayChange,
                 DayChangePercent: dayChangePercent,
-                DayHigh: quote.High > 0 ? quote.High : Math.Round(ltp * 1.02m, 2),
-                DayLow: quote.Low > 0 ? quote.Low : Math.Round(ltp * 0.98m, 2),
-                Volume: quote.Volume > 0 ? quote.Volume : 150000 + Math.Abs(sym.GetHashCode() % 500000),
+                DayHigh: quote?.High > 0 ? quote.High : ltp,
+                DayLow: quote?.Low > 0 ? quote.Low : ltp,
+                Volume: vol,
                 Ema21: ema21,
                 DistanceToEmaPercent: distanceToEmaPercent,
                 SuggestedAtmOption: atmOption,
@@ -227,7 +229,7 @@ public class AiAdvisorController(
                 SuggestedEntry: ltp,
                 StopLoss: stopLoss,
                 TargetPrice: targetPrice,
-                RiskRewardRatio: 2.5m,
+                RiskRewardRatio: 2.0m,
                 ConfidenceScore: confidence
             ));
         }
@@ -628,25 +630,50 @@ public class AiAdvisorController(
         var activeAccount = await GetActiveAccountForCurrentUserAsync(ct)
             ?? throw new InvalidOperationException("No active enabled trading account found.");
 
-        var inst = await dbContext.Instruments
-            .FirstOrDefaultAsync(i => i.TradingSymbol == request.Symbol, ct)
-            ?? await dbContext.Instruments.FirstAsync(ct);
+        var isOption = string.Equals(request.InstrumentType, "Option", StringComparison.OrdinalIgnoreCase)
+                       && !string.IsNullOrWhiteSpace(request.OptionSymbol);
+        var orderSymbol = isOption ? request.OptionSymbol!.Trim().ToUpperInvariant() : request.Symbol.Trim().ToUpperInvariant();
+        var orderExchange = isOption ? "NFO" : "NSE";
+        var orderPrice = isOption && request.OptionLtp is > 0 ? request.OptionLtp.Value : request.Price;
+        var orderSl = isOption ? Math.Round(orderPrice * 0.90m, 2) : request.StopLoss;
+        var orderTgt = isOption ? Math.Round(orderPrice * 1.20m, 2) : request.TargetPrice;
+        var strategyLabel = !string.IsNullOrWhiteSpace(request.StrategyLabel)
+            ? request.StrategyLabel.Trim()
+            : "21-EMA Pullback";
+        var instTypeTag = isOption ? "OPTION" : "EQUITY";
 
+        var inst = await dbContext.Instruments.FirstOrDefaultAsync(i => i.TradingSymbol == orderSymbol, ct);
+        if (inst == null)
+        {
+            inst = new Instrument
+            {
+                TradingSymbol = orderSymbol,
+                Exchange = orderExchange,
+                CompanyName = isOption ? $"{request.Symbol} {request.SuggestedAtmOption}" : request.Symbol,
+                LotSize = 1,
+                TickSize = 0.05m
+            };
+            dbContext.Instruments.Add(inst);
+            await dbContext.SaveChangesAsync(ct);
+        }
+
+        var qty = request.Quantity > 0 ? request.Quantity : (isOption ? 1 : 10);
         var durationSeconds = activeAccount.Configuration?.ApprovalDurationSeconds ?? 60;
         var approvalRequest = new CreateTradeApprovalRequest(
             TradingAccountId: activeAccount.Id,
             InstrumentId: inst.Id,
             TradingSignalId: null,
-            Symbol: request.Symbol,
+            Symbol: orderSymbol,
             CompanyName: inst.CompanyName,
             Side: "Buy",
-            Quantity: request.Quantity > 0 ? request.Quantity : 10,
-            IndicativePrice: request.Price,
-            StopLoss: request.StopLoss,
-            Target: request.TargetPrice,
-            RiskAmount: Math.Round(Math.Abs(request.Price - request.StopLoss) * (request.Quantity > 0 ? request.Quantity : 10), 2),
-            Reason: $"Pre-Market 21-EMA Pullback Strategy: 1-2.5% Gainer pulled back to 21-EMA support. ATM Strike: {request.SuggestedAtmOption}.",
-            ApprovalDurationSeconds: durationSeconds
+            Quantity: qty,
+            IndicativePrice: orderPrice,
+            StopLoss: orderSl,
+            Target: orderTgt,
+            RiskAmount: Math.Round(Math.Abs(orderPrice - orderSl) * qty, 2),
+            Reason: $"[{instTypeTag} • {strategyLabel}] {orderSymbol} @ ₹{orderPrice:F2} (Spot: {request.Symbol}). ATM: {request.SuggestedAtmOption}.",
+            ApprovalDurationSeconds: durationSeconds,
+            StrategyTag: strategyLabel.Contains("ORB", StringComparison.OrdinalIgnoreCase) ? "ORB5M" : "EMA21"
         );
 
         var approval = await tradeApprovalService.CreateApprovalAsync(approvalRequest, ct);
@@ -1107,7 +1134,11 @@ public record TriggerPreMarketOrderRequest(
     decimal StopLoss,
     decimal TargetPrice,
     string SuggestedAtmOption,
-    int Quantity = 10
+    int Quantity = 10,
+    string? InstrumentType = "Equity",
+    string? StrategyLabel = null,
+    string? OptionSymbol = null,
+    decimal? OptionLtp = null
 );
 public record TriggerHoldingActionRequest(
     Guid PositionId,

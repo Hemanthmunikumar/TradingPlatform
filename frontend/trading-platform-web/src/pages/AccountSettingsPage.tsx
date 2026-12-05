@@ -72,6 +72,7 @@ export const AccountSettingsPage: React.FC = () => {
     orb5mMaxOrdersPerDay: 4,
     enableStrongBuyAutoOrders: true,
     strongBuyMaxOrdersPerDay: 2,
+    intradayInstrumentMode: 'Auto',
     deliveryMinVolume: 50000,
     deliveryStopLossPercent: 4.0,
     deliveryTargetPercent: 10.0,
@@ -120,6 +121,7 @@ export const AccountSettingsPage: React.FC = () => {
               orb5mMaxOrdersPerDay: c.orb5mMaxOrdersPerDay ?? 4,
               enableStrongBuyAutoOrders: c.enableStrongBuyAutoOrders ?? true,
               strongBuyMaxOrdersPerDay: c.strongBuyMaxOrdersPerDay ?? 2,
+              intradayInstrumentMode: c.intradayInstrumentMode || 'Auto',
               deliveryMinVolume: c.deliveryMinVolume ?? 50000,
               deliveryStopLossPercent: c.deliveryStopLossPercent ?? 4.0,
               deliveryTargetPercent: c.deliveryTargetPercent ?? 10.0,
@@ -241,6 +243,7 @@ export const AccountSettingsPage: React.FC = () => {
           orb5mMaxOrdersPerDay: d.orb5mMaxOrdersPerDay ?? 4,
           enableStrongBuyAutoOrders: d.enableStrongBuyAutoOrders ?? true,
           strongBuyMaxOrdersPerDay: d.strongBuyMaxOrdersPerDay ?? 2,
+          intradayInstrumentMode: d.intradayInstrumentMode || 'Auto',
           deliveryMinVolume: d.deliveryMinVolume ?? 100000,
           deliveryStopLossPercent: d.deliveryStopLossPercent ?? 4.0,
           deliveryTargetPercent: d.deliveryTargetPercent ?? 10.0,
@@ -302,6 +305,7 @@ export const AccountSettingsPage: React.FC = () => {
             orb5mMaxOrdersPerDay: 4,
             enableStrongBuyAutoOrders: true,
             strongBuyMaxOrdersPerDay: 2,
+            intradayInstrumentMode: 'Auto',
           }
         : {}),
       ...(scope === 'delivery' || scope === 'all'
@@ -970,13 +974,27 @@ export const AccountSettingsPage: React.FC = () => {
 
         {/* Section 4B: Strategy Auto-Order Toggles & Daily Max Orders */}
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-sm space-y-4">
-          <div className="pb-3 border-b border-slate-800">
-            <h3 className="text-sm font-bold text-white uppercase tracking-wider">
-              Strategy Auto-Order Controls &amp; Daily Limits
-            </h3>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Enable or disable automatic order approvals per strategy and cap daily orders. Telegram alerts always send all valid signals even when auto-orders are OFF or the daily cap is reached.
-            </p>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800">
+            <div>
+              <h3 className="text-sm font-bold text-white uppercase tracking-wider">
+                Strategy Auto-Order Controls &amp; Daily Limits
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Enable or disable automatic order approvals per strategy and cap daily orders. Telegram alerts always send all valid signals even when auto-orders are OFF or the daily cap is reached.
+              </p>
+            </div>
+            <div className="shrink-0">
+              <label className="block text-[10px] font-bold text-sky-400 uppercase mb-1">Intraday Instrument Mode</label>
+              <select
+                value={config.intradayInstrumentMode || 'Auto'}
+                onChange={(e) => setConfig({ ...config, intradayInstrumentMode: e.target.value as 'Auto' | 'Equity' | 'Option' })}
+                className="px-3 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-xs font-semibold text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+              >
+                <option value="Auto">Auto-Select Best (Option or Stock)</option>
+                <option value="Equity">Equity Only (Stocks)</option>
+                <option value="Option">Options Only (ATM CE)</option>
+              </select>
+            </div>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             {[

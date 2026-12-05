@@ -168,7 +168,15 @@ public record OptionChainGreeksDto(
     decimal Vega,
     bool HasResistanceWall,
     string Source,
-    DateTime Timestamp
+    DateTime Timestamp,
+    long TotalCeChgOi = 0,
+    long TotalPeChgOi = 0,
+    decimal? ChgOiPcr = null,
+    long AtmCeOi = 0,
+    decimal? AtmCeSpreadPct = null,
+    decimal? OptionLtp = null,
+    bool BullishOiConfirmed = false,
+    bool OptionLiquid = false
 );
 
 public record LiveMarketQuoteDto(

@@ -130,6 +130,14 @@ namespace TradingPlatform.Infrastructure.Persistence.Migrations
                         .HasColumnType("boolean")
                         .HasColumnName("intraday_fo_only");
 
+                    b.Property<string>("IntradayInstrumentMode")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasDefaultValue("Auto")
+                        .HasColumnName("intraday_instrument_mode");
+
                     b.Property<decimal>("IntradayMinPrice")
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)")

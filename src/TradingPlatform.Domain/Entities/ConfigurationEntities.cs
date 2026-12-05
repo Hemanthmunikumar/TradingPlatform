@@ -54,6 +54,8 @@ public class AccountConfiguration : BaseEntity, IMustHaveTenant
     public bool EnableStrongBuyAutoOrders { get; set; } = true;
     [Column("strong_buy_max_orders_per_day")]
     public int StrongBuyMaxOrdersPerDay { get; set; } = 2;
+    [Column("intraday_instrument_mode")]
+    public string IntradayInstrumentMode { get; set; } = "Auto"; // Auto, Equity, Option
 
     // Delivery Specific Configurations
     public int DeliveryMinVolume { get; set; } = 50000;

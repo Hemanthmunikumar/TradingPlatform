@@ -122,9 +122,17 @@ def analyze(symbol, spot_override=0.0):
 
         total_ce_oi = 0
         total_pe_oi = 0
+        total_ce_chg_oi = 0
+        total_pe_chg_oi = 0
         best_ce_oi = -1
+        best_ce_chg_oi = 0
         best_pe_oi = -1
         atm_iv = None
+        atm_ce_oi = 0
+        atm_ce_chg_oi = 0
+        atm_ce_vol = 0
+        atm_ce_ltp = 0.0
+        atm_ce_spread_pct = None
         strikes = []
 
         for row in data_rows:
@@ -133,16 +141,30 @@ def analyze(symbol, spot_override=0.0):
             pe = row.get("PE") or {}
             ce_oi = int(ce.get("openInterest") or 0)
             pe_oi = int(pe.get("openInterest") or 0)
+            ce_chg = int(ce.get("changeinOpenInterest") or 0)
+            pe_chg = int(pe.get("changeinOpenInterest") or 0)
             total_ce_oi += ce_oi
             total_pe_oi += pe_oi
+            total_ce_chg_oi += ce_chg
+            total_pe_chg_oi += pe_chg
             if st >= spot and ce_oi > best_ce_oi:
                 best_ce_oi = ce_oi
+                best_ce_chg_oi = ce_chg
                 call_wall = st
             if st <= spot and pe_oi > best_pe_oi:
                 best_pe_oi = pe_oi
                 put_wall = st
-            if abs(st - atm) < 0.01 and ce.get("impliedVolatility"):
-                atm_iv = float(ce.get("impliedVolatility"))
+            if abs(st - atm) < 0.01:
+                if ce.get("impliedVolatility"):
+                    atm_iv = float(ce.get("impliedVolatility"))
+                atm_ce_oi = ce_oi
+                atm_ce_chg_oi = ce_chg
+                atm_ce_vol = int(ce.get("totalTradedVolume") or 0)
+                atm_ce_ltp = float(ce.get("lastPrice") or 0.0)
+                bid = float(ce.get("bidprice") or 0.0)
+                ask = float(ce.get("askPrice") or 0.0)
+                if ask > 0 and bid > 0 and ask >= bid:
+                    atm_ce_spread_pct = round(((ask - bid) / ask) * 100.0, 2)
             strikes.append((st, ce_oi, pe_oi))
 
         if total_ce_oi > 0:
@@ -151,7 +173,7 @@ def analyze(symbol, spot_override=0.0):
         if atm_iv and atm_iv > 0:
             iv_pct = round(atm_iv, 2)
             sigma = atm_iv / 100.0
-        if call_wall and spot > 0 and ((call_wall - spot) / spot) <= 0.006 and best_ce_oi > best_pe_oi * 1.8:
+        if call_wall and spot > 0 and ((call_wall - spot) / spot) <= 0.006 and best_ce_oi > best_pe_oi * 1.8 and best_ce_chg_oi >= 0:
             has_resistance_wall = True
         if strikes:
             # Simple Max Pain approximation
@@ -162,10 +184,28 @@ def analyze(symbol, spot_override=0.0):
                     min_pain = pain
                     max_pain = test_st
     except Exception:
-        pass
+        total_ce_chg_oi = 0
+        total_pe_chg_oi = 0
+        atm_ce_oi = 0
+        atm_ce_chg_oi = 0
+        atm_ce_vol = 0
+        atm_ce_ltp = 0.0
+        atm_ce_spread_pct = None
 
     # Approximate 12 trading days to monthly expiry (~15/365)
     greeks = black_scholes_call(spot, atm, 15.0 / 365.0, 0.065, sigma)
+    live_or_bs_ltp = round(atm_ce_ltp if atm_ce_ltp > 0 else greeks["theoreticalPrice"], 2)
+    chg_oi_pcr = round(total_pe_chg_oi / total_ce_chg_oi, 2) if total_ce_chg_oi > 0 else None
+    bullish_oi_confirmed = (
+        (total_pe_chg_oi > 0 and total_ce_chg_oi <= 0)
+        or (total_pe_chg_oi > 0 and total_ce_chg_oi > 0 and total_pe_chg_oi >= total_ce_chg_oi)
+    )
+    option_liquid = (
+        source == "nse-live"
+        and atm_ce_oi >= 500
+        and atm_ce_vol >= 50
+        and (atm_ce_spread_pct is None or atm_ce_spread_pct <= 2.5)
+    )
     return {
         "symbol": symbol,
         "spotPrice": round(spot, 2),
@@ -179,6 +219,16 @@ def analyze(symbol, spot_override=0.0):
         "thetaPerDay": greeks["theta"],
         "vega": greeks["vega"],
         "hasResistanceWall": has_resistance_wall,
+        "totalCeChgOi": total_ce_chg_oi,
+        "totalPeChgOi": total_pe_chg_oi,
+        "chgOiPcr": chg_oi_pcr,
+        "atmCeOi": atm_ce_oi,
+        "atmCeChgOi": atm_ce_chg_oi,
+        "atmCeVol": atm_ce_vol,
+        "atmCeSpreadPct": atm_ce_spread_pct,
+        "optionLtp": live_or_bs_ltp,
+        "bullishOiConfirmed": bullish_oi_confirmed,
+        "optionLiquid": option_liquid,
         "source": source,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }

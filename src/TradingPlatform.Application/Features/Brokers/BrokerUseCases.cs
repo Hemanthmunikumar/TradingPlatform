@@ -687,7 +687,8 @@ public class GetTradingAccountsHandler(
                     c.EnableOrb5mAutoOrders,
                     c.Orb5mMaxOrdersPerDay,
                     c.EnableStrongBuyAutoOrders,
-                    c.StrongBuyMaxOrdersPerDay
+                    c.StrongBuyMaxOrdersPerDay,
+                    c.IntradayInstrumentMode
                 );
             }
 
@@ -774,6 +775,7 @@ public class UpdateAccountConfigurationHandler(ITradingDbContext dbContext) : IR
         if (req.Orb5mMaxOrdersPerDay.HasValue) c.Orb5mMaxOrdersPerDay = Math.Clamp(req.Orb5mMaxOrdersPerDay.Value, 0, 50);
         if (req.EnableStrongBuyAutoOrders.HasValue) c.EnableStrongBuyAutoOrders = req.EnableStrongBuyAutoOrders.Value;
         if (req.StrongBuyMaxOrdersPerDay.HasValue) c.StrongBuyMaxOrdersPerDay = Math.Clamp(req.StrongBuyMaxOrdersPerDay.Value, 0, 50);
+        if (!string.IsNullOrWhiteSpace(req.IntradayInstrumentMode)) c.IntradayInstrumentMode = req.IntradayInstrumentMode.Trim();
 
         if (account.Configuration == null)
         {
@@ -820,7 +822,8 @@ public class UpdateAccountConfigurationHandler(ITradingDbContext dbContext) : IR
             c.EnableOrb5mAutoOrders,
             c.Orb5mMaxOrdersPerDay,
             c.EnableStrongBuyAutoOrders,
-            c.StrongBuyMaxOrdersPerDay
+            c.StrongBuyMaxOrdersPerDay,
+            c.IntradayInstrumentMode
         );
     }
 }

@@ -83,6 +83,7 @@ export interface AccountConfigurationDto {
   orb5mMaxOrdersPerDay?: number;
   enableStrongBuyAutoOrders?: boolean;
   strongBuyMaxOrdersPerDay?: number;
+  intradayInstrumentMode?: 'Auto' | 'Equity' | 'Option';
   deliveryMinVolume?: number;
   deliveryStopLossPercent?: number;
   deliveryTargetPercent?: number;

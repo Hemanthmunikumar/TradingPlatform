@@ -294,31 +294,44 @@ public class MarketMonitorHostedService(
                     var slPrice = sig.StopLoss > 0 && sig.StopLoss < sig.SpotPrice
                         ? Math.Max(sig.StopLoss, Math.Round(sig.SpotPrice * slFactor, 2))
                         : Math.Round(sig.SpotPrice * slFactor, 2);
-                    var tgtPrice = Math.Round(sig.SpotPrice * tgtFactor, 2);
+                    var rawTgt = Math.Round(sig.SpotPrice * tgtFactor, 2);
+                    var tgtPrice = oc.CallOiWall.HasValue && oc.CallOiWall.Value > sig.SpotPrice
+                        ? Math.Min(rawTgt, oc.CallOiWall.Value)
+                        : rawTgt;
 
+                    var pick = SelectBestInstrument(
+                        activeAccount.Configuration?.IntradayInstrumentMode ?? "Auto",
+                        time, activeAccount.Configuration?.IntradayMaxOrderValue ?? 40000m,
+                        sig.Symbol, sig.SpotPrice, slPrice, tgtPrice,
+                        sig.OptionSymbol, oc.OptionLtp ?? sig.OptionLtp, sig.OptionStopLoss, sig.OptionTarget, oc);
+
+                    var oiTag = oc.BullishOiConfirmed ? " | OI: Bullish Chg-OI" : "";
+                    var wallTag = oc.CallOiWall.HasValue ? $" | Wall: ₹{oc.CallOiWall.Value:N0}" : "";
                     var (created, skipNote) = await TryCreateStrategyApprovalAsync(
                         db, approvals, activeAccount, monitorTodayStartUtc,
                         strategyTag: "EMA21",
                         enabled: activeAccount.Configuration?.EnableEma21AutoOrders ?? true,
                         maxPerDay: activeAccount.Configuration?.Ema21MaxOrdersPerDay ?? 3,
-                        symbol: sig.Symbol,
-                        exchange: "NSE",
+                        underlyingSymbol: sig.Symbol,
+                        symbol: pick.TargetSymbol,
+                        exchange: pick.Exchange,
                         companyName: sig.Name,
-                        entryPrice: sig.SpotPrice,
-                        stopLoss: slPrice,
-                        target: tgtPrice,
-                        reason: $"Live NSE Monitor ({entryTag}): {sig.Symbol} (+{sig.GainPercent}%) near 21-EMA (₹{sig.Ema21}). ATM: {sig.SuggestedAtmOption} (LTP ₹{sig.OptionLtp:F2}){ocTag}{newsTag}",
+                        entryPrice: pick.Entry,
+                        stopLoss: pick.Sl,
+                        target: pick.Tgt,
+                        reason: $"[{pick.Label} • {entryTag}] {pick.TargetSymbol} @ ₹{pick.Entry:F2} (Spot: {sig.Symbol} ₹{sig.SpotPrice:F2}, +{sig.GainPercent}%). {pick.Why}{ocTag}{oiTag}{wallTag}{newsTag}",
                         durationSeconds: duration,
                         ct: stoppingToken);
 
                     if (tgBroadcast != null && _alertedToday.Add($"GRP:{key}"))
                     {
                         await tgBroadcast.SendToGroupAsync(
-                            $"💡 <b>StrikeSutra Signal (21-EMA Pullback)</b>\n" +
-                            $"<b>{sig.Symbol}</b> @ ₹{sig.SpotPrice:F2} (+{sig.GainPercent}%)\n" +
+                            $"💡 <b>StrikeSutra Signal [{pick.Label} • 21-EMA]</b>\n" +
+                            $"<b>{pick.TargetSymbol}</b> @ ₹{pick.Entry:F2} (Spot: {sig.Symbol} ₹{sig.SpotPrice:F2}, +{sig.GainPercent}%)\n" +
                             $"Setup: {entryTag} | 21-EMA: ₹{sig.Ema21:F2}\n" +
-                            $"Ref SL: ₹{slPrice:F2} | Ref Target: ₹{tgtPrice:F2}\n" +
-                            $"Best Option: {sig.SuggestedAtmOption} (Est. LTP ₹{sig.OptionLtp:F2}){ocTag}{newsTag}" +
+                            $"Ref SL: ₹{pick.Sl:F2} | Ref Target: ₹{pick.Tgt:F2}\n" +
+                            $"ATM: {sig.SuggestedAtmOption} (LTP ₹{(oc.OptionLtp ?? sig.OptionLtp):F2}){ocTag}{oiTag}{wallTag}\n" +
+                            $"<i>{pick.Why}</i>" +
                             (created ? "" : $"\n<i>{skipNote}</i>"),
                             stoppingToken);
                     }
@@ -367,36 +380,47 @@ public class MarketMonitorHostedService(
 
                         _alertedToday.Add(orbKey);
                         var slPrice = Math.Round(hit.Price * slFactor, 2);
-                        var tgtPrice = Math.Round(hit.Price * tgtFactor, 2);
-                        var optText = !string.IsNullOrWhiteSpace(hit.SuggestedAtmOption)
-                            ? $" | ATM: {hit.SuggestedAtmOption} (Est. LTP ₹{hit.OptionLtp:F2})"
-                            : "";
+                        var rawTgt = Math.Round(hit.Price * tgtFactor, 2);
+                        var tgtPrice = oc.CallOiWall.HasValue && oc.CallOiWall.Value > hit.Price
+                            ? Math.Min(rawTgt, oc.CallOiWall.Value)
+                            : rawTgt;
+
+                        var pick = SelectBestInstrument(
+                            activeAccount.Configuration?.IntradayInstrumentMode ?? "Auto",
+                            time, activeAccount.Configuration?.IntradayMaxOrderValue ?? 40000m,
+                            hit.Symbol, hit.Price, slPrice, tgtPrice,
+                            hit.OptionSymbol, oc.OptionLtp ?? hit.OptionLtp ?? 0m, hit.OptionStopLoss ?? 0m, hit.OptionTarget ?? 0m, oc);
+
+                        var oiTag = oc.BullishOiConfirmed ? " | OI: Bullish Chg-OI" : "";
+                        var wallTag = oc.CallOiWall.HasValue ? $" | Wall: ₹{oc.CallOiWall.Value:N0}" : "";
 
                         var (created, skipNote) = await TryCreateStrategyApprovalAsync(
                             db, approvals, activeAccount, monitorTodayStartUtc,
                             strategyTag: "ORB5M",
                             enabled: activeAccount.Configuration?.EnableOrb5mAutoOrders ?? true,
                             maxPerDay: activeAccount.Configuration?.Orb5mMaxOrdersPerDay ?? 4,
-                            symbol: hit.Symbol,
-                            exchange: hit.Exchange,
+                            underlyingSymbol: hit.Symbol,
+                            symbol: pick.TargetSymbol,
+                            exchange: pick.Exchange,
                             companyName: hit.Symbol,
-                            entryPrice: hit.Price,
-                            stopLoss: slPrice,
-                            target: tgtPrice,
-                            reason: $"5m ORB Breakout ({string.Join(", ", hit.Setups)}): {hit.Symbol} @ ₹{hit.Price} (RSI {hit.Rsi}){optText}.",
+                            entryPrice: pick.Entry,
+                            stopLoss: pick.Sl,
+                            target: pick.Tgt,
+                            reason: $"[{pick.Label} • 5m ORB] {pick.TargetSymbol} @ ₹{pick.Entry:F2} ({string.Join(", ", hit.Setups)}, RSI {hit.Rsi}). {pick.Why}{oiTag}{wallTag}",
                             durationSeconds: duration,
                             ct: stoppingToken);
 
                         if (tgBroadcast != null && _alertedToday.Add($"GRP:{orbKey}"))
                         {
                             await tgBroadcast.SendToGroupAsync(
-                                $"🚀 <b>StrikeSutra Signal (5m ORB Breakout)</b>\n" +
-                                $"<b>{hit.Symbol}</b> @ ₹{hit.Price:F2} (RSI {hit.Rsi})\n" +
+                                $"🚀 <b>StrikeSutra Signal [{pick.Label} • 5m ORB]</b>\n" +
+                                $"<b>{pick.TargetSymbol}</b> @ ₹{pick.Entry:F2} (Spot: {hit.Symbol} ₹{hit.Price:F2}, RSI {hit.Rsi})\n" +
                                 $"Setups: {string.Join(", ", hit.Setups)}\n" +
-                                $"Ref SL: ₹{slPrice:F2} | Ref Target: ₹{tgtPrice:F2}" +
+                                $"Ref SL: ₹{pick.Sl:F2} | Ref Target: ₹{pick.Tgt:F2}" +
                                 (!string.IsNullOrWhiteSpace(hit.SuggestedAtmOption)
-                                    ? $"\nBest Option: {hit.SuggestedAtmOption} (Est. LTP ₹{hit.OptionLtp:F2}, Δ {oc.Delta:F2})"
+                                    ? $"\nATM: {hit.SuggestedAtmOption} (LTP ₹{(oc.OptionLtp ?? hit.OptionLtp ?? 0m):F2}, Δ {oc.Delta:F2}){oiTag}{wallTag}"
                                     : "") +
+                                $"\n<i>{pick.Why}</i>" +
                                 (created ? "" : $"\n<i>{skipNote}</i>"),
                                 stoppingToken);
                         }
@@ -448,13 +472,14 @@ public class MarketMonitorHostedService(
                                 strategyTag: "STRONG_BUY",
                                 enabled: activeAccount.Configuration?.EnableStrongBuyAutoOrders ?? true,
                                 maxPerDay: activeAccount.Configuration?.StrongBuyMaxOrdersPerDay ?? 2,
+                                underlyingSymbol: q.Symbol,
                                 symbol: q.Symbol,
                                 exchange: "NSE",
                                 companyName: q.Symbol,
                                 entryPrice: q.Price,
                                 stopLoss: slPrice,
                                 target: tgtPrice,
-                                reason: $"AI Strong Buy: {q.Symbol} (+{q.ChangePercent:F2}%) confirmed 5m momentum & volume surge (Δ {oc.Delta:F2}).",
+                                reason: $"[EQUITY • AI STRONG BUY] {q.Symbol} (+{q.ChangePercent:F2}%) confirmed 5m momentum & volume surge (Δ {oc.Delta:F2}).",
                                 durationSeconds: duration,
                                 ct: stoppingToken);
 
@@ -493,6 +518,51 @@ public class MarketMonitorHostedService(
         return null;
     }
 
+    private static (string Label, string TargetSymbol, string Exchange, decimal Entry, decimal Sl, decimal Tgt, string Why) SelectBestInstrument(
+        string mode,
+        TimeOnly time,
+        decimal maxOrderVal,
+        string equitySymbol,
+        decimal spotPrice,
+        decimal eqSl,
+        decimal eqTgt,
+        string? optionSymbol,
+        decimal optionLtp,
+        decimal optionSl,
+        decimal optionTgt,
+        OptionChainGreeksDto oc)
+    {
+        var hasOption = !string.IsNullOrWhiteSpace(optionSymbol) && optionLtp > 0;
+        var normMode = (mode ?? "Auto").Trim();
+
+        if (normMode.Equals("Equity", StringComparison.OrdinalIgnoreCase) || !hasOption)
+            return ("EQUITY", equitySymbol, "NSE", spotPrice, eqSl, eqTgt, "Routed to Equity MIS.");
+
+        var optSl = optionSl > 0 ? optionSl : Math.Round(optionLtp * 0.90m, 2);
+        var optTgt = optionTgt > 0 ? optionTgt : Math.Round(optionLtp * 1.20m, 2);
+
+        if (normMode.Equals("Option", StringComparison.OrdinalIgnoreCase))
+            return ("OPTION", optionSymbol!, "NFO", optionLtp, optSl, optTgt, "Options Only mode selected.");
+
+        // Auto-Select Best: check OI/Chg-OI confirmation, liquidity/spread, IV, time, and budget
+        var timeOk = time < new TimeOnly(14, 30);
+        var ivOk = oc.IvPercent <= 40m;
+        var oiOk = oc.BullishOiConfirmed || oc.Source != "nse-live";
+        var spreadOk = oc.OptionLiquid || oc.Source != "nse-live";
+        var budgetOk = optionLtp <= maxOrderVal;
+
+        if (timeOk && ivOk && oiOk && spreadOk && budgetOk && oc.Delta >= 0.42m && oc.Delta <= 0.65m)
+            return ("OPTION", optionSymbol!, "NFO", optionLtp, optSl, optTgt,
+                $"Auto-selected Option (Δ {oc.Delta:F2}, IV {oc.IvPercent:F1}%{(oc.BullishOiConfirmed ? ", Bullish Chg-OI" : "")}).");
+
+        var reason = !budgetOk ? "Option lot exceeds budget"
+            : !ivOk ? $"High IV ({oc.IvPercent:F1}%)"
+            : !timeOk ? "Late session (>14:30 IST)"
+            : !spreadOk ? "Wide option spread / low OI"
+            : "Mixed Chg-OI";
+        return ("EQUITY", equitySymbol, "NSE", spotPrice, eqSl, eqTgt, $"Auto-selected Equity ({reason}).");
+    }
+
     private async Task<(bool Created, string? SkipNote)> TryCreateStrategyApprovalAsync(
         TradingDbContext db,
         ITradeApprovalService approvals,
@@ -501,6 +571,7 @@ public class MarketMonitorHostedService(
         string strategyTag,
         bool enabled,
         int maxPerDay,
+        string underlyingSymbol,
         string symbol,
         string exchange,
         string companyName,
@@ -513,6 +584,26 @@ public class MarketMonitorHostedService(
     {
         if (!enabled)
             return (false, $"ℹ️ Alert Only — {strategyTag} auto-orders are disabled in Risk & Strategy.");
+
+        // Never double-order the same underlying stock/option on the same day
+        var alreadyPendingOrActive = await db.PendingTradeApprovals.AnyAsync(
+            p => p.TradingAccountId == account.Id
+                 && p.TradingMode == account.TradingMode
+                 && p.CreatedAtUtc >= todayStartUtc
+                 && p.Status != ApprovalStatus.Rejected
+                 && (p.Symbol == underlyingSymbol || p.Symbol == symbol || p.Symbol.StartsWith(underlyingSymbol)),
+            ct);
+        if (alreadyPendingOrActive)
+            return (false, $"ℹ️ Alert Only — Active/existing order already exists for {underlyingSymbol} today.");
+
+        var hasOpenPos = await db.Positions.AnyAsync(
+            p => p.TradingAccountId == account.Id
+                 && p.TradingMode == account.TradingMode
+                 && p.IsOpen
+                 && (p.Instrument.TradingSymbol == underlyingSymbol || p.Instrument.TradingSymbol == symbol),
+            ct);
+        if (hasOpenPos)
+            return (false, $"ℹ️ Alert Only — Open position already exists for {underlyingSymbol}.");
 
         var todayCount = await db.PendingTradeApprovals.CountAsync(
             p => p.TradingAccountId == account.Id

@@ -617,7 +617,15 @@ public class IndiaDayTraderService(
                     GetNullableDecimal(r, "vega") ?? 0m,
                     r.TryGetProperty("hasResistanceWall", out var hw) && hw.GetBoolean(),
                     r.TryGetProperty("source", out var src) ? src.GetString() ?? "black-scholes-fallback" : "black-scholes-fallback",
-                    r.TryGetProperty("timestamp", out var ts) ? ts.GetDateTime() : DateTime.UtcNow
+                    r.TryGetProperty("timestamp", out var ts) ? ts.GetDateTime() : DateTime.UtcNow,
+                    r.TryGetProperty("totalCeChgOi", out var tce) && tce.TryGetInt64(out var tceVal) ? tceVal : 0,
+                    r.TryGetProperty("totalPeChgOi", out var tpe) && tpe.TryGetInt64(out var tpeVal) ? tpeVal : 0,
+                    GetNullableDecimal(r, "chgOiPcr"),
+                    r.TryGetProperty("atmCeOi", out var ace) && ace.TryGetInt64(out var aceVal) ? aceVal : 0,
+                    GetNullableDecimal(r, "atmCeSpreadPct"),
+                    GetNullableDecimal(r, "optionLtp"),
+                    r.TryGetProperty("bullishOiConfirmed", out var boi) && boi.GetBoolean(),
+                    r.TryGetProperty("optionLiquid", out var olq) && olq.GetBoolean()
                 );
                 memoryCache.Set(cacheKey, dto, TimeSpan.FromMinutes(2));
                 return dto;

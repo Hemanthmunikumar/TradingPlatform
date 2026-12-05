@@ -109,7 +109,8 @@ public record AccountConfigurationDto(
     bool EnableOrb5mAutoOrders = true,
     int Orb5mMaxOrdersPerDay = 4,
     bool EnableStrongBuyAutoOrders = true,
-    int StrongBuyMaxOrdersPerDay = 2
+    int StrongBuyMaxOrdersPerDay = 2,
+    string IntradayInstrumentMode = "Auto"
 );
 
 public record UpdateAccountConfigurationRequest(
@@ -147,5 +148,6 @@ public record UpdateAccountConfigurationRequest(
     bool? EnableOrb5mAutoOrders = null,
     int? Orb5mMaxOrdersPerDay = null,
     bool? EnableStrongBuyAutoOrders = null,
-    int? StrongBuyMaxOrdersPerDay = null
+    int? StrongBuyMaxOrdersPerDay = null,
+    string? IntradayInstrumentMode = null
 );
