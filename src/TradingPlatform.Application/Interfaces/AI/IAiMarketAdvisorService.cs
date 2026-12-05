@@ -50,7 +50,7 @@ public class AiAdvisorConfigDto
 public interface IAiMarketAdvisorService
 {
     Task<AiAnalysisResult> AnalyzeStockAsync(AiAnalysisRequest request, CancellationToken ct = default);
-    Task<IReadOnlyList<AiAnalysisResult>> ScanHoldingsAndWatchlistAsync(Guid? accountId = null, CancellationToken ct = default);
+    Task<IReadOnlyList<AiAnalysisResult>> ScanHoldingsAndWatchlistAsync(Guid? accountId = null, CancellationToken ct = default, bool opportunitiesOnly = false);
     Task<AiAdvisorConfigDto> GetConfigurationAsync(CancellationToken ct = default);
     Task<AiAdvisorConfigDto> UpdateConfigurationAsync(AiAdvisorConfigDto updateDto, CancellationToken ct = default);
     Task<AiAdvisorConfigDto> ResetConfigurationAsync(CancellationToken ct = default);

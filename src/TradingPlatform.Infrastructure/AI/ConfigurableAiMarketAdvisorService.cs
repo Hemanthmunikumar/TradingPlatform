@@ -198,7 +198,7 @@ public class ConfigurableAiMarketAdvisorService(
         return EvaluateQuantRules(request, config);
     }
 
-    public async Task<IReadOnlyList<AiAnalysisResult>> ScanHoldingsAndWatchlistAsync(Guid? accountId = null, CancellationToken ct = default)
+    public async Task<IReadOnlyList<AiAnalysisResult>> ScanHoldingsAndWatchlistAsync(Guid? accountId = null, CancellationToken ct = default, bool opportunitiesOnly = false)
     {
         var config = GetEffectiveConfig();
         var userId = currentUserService.UserId ?? Guid.Empty;
@@ -207,8 +207,15 @@ public class ConfigurableAiMarketAdvisorService(
         // 1. Gather all target instruments from holdings + watchlist + core NSE universe
         var targetSymbols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        // Core liquid NSE equities
-        var defaultUniverse = new[] { "RELIANCE", "TCS", "INFY", "HDFCBANK", "ICICIBANK", "TATAMOTORS" };
+        // Core liquid NSE F&O equities
+        var defaultUniverse = opportunitiesOnly
+            ? new[]
+            {
+                "RELIANCE", "TCS", "INFY", "HDFCBANK", "ICICIBANK", "SBIN", "LT", "AXISBANK",
+                "BEL", "HAL", "BAJFINANCE", "MARUTI", "BHARTIARTL", "SUNPHARMA", "TITAN",
+                "ADANIENT", "WIPRO", "HCLTECH", "NTPC", "COFORGE", "BSE", "CIPLA", "BDL", "AUROPHARMA", "DRREDDY"
+            }
+            : new[] { "RELIANCE", "TCS", "INFY", "HDFCBANK", "ICICIBANK", "TATAMOTORS" };
         foreach (var sym in defaultUniverse) targetSymbols.Add(sym);
 
         // Add user's custom Special Monitor watchlist if enabled
@@ -244,7 +251,10 @@ public class ConfigurableAiMarketAdvisorService(
 
         foreach (var pos in openPositions)
         {
-            targetSymbols.Add(pos.Instrument.TradingSymbol);
+            if (opportunitiesOnly)
+                targetSymbols.Remove(pos.Instrument.TradingSymbol);
+            else
+                targetSymbols.Add(pos.Instrument.TradingSymbol);
         }
 
         // 2. Fetch real live quotes & technical indicators (EMA20, EMA50, EMA200, RSI14, VolumeRatio)

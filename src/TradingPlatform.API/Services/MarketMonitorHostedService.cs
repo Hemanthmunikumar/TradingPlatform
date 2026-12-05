@@ -343,15 +343,34 @@ public class MarketMonitorHostedService(
                         }
 
                         var orHigh = ParseOrbHigh(hit.Setups);
+                        // Max extension guard: avoid chasing spikes already >1.0% above 5m OR High
+                        if (orHigh.HasValue && orHigh.Value > 0 && ((hit.Price - orHigh.Value) / orHigh.Value) > 0.010m)
+                        {
+                            _alertedToday.Add(orbKey);
+                            logger.LogInformation("MarketMonitor 5m ORB skipped {Symbol}: extended >1.0% above OR High ₹{OrHigh} (LTP ₹{Price})", hit.Symbol, orHigh.Value, hit.Price);
+                            continue;
+                        }
+
                         var entryCheck = await scanner.CheckEntryConfirmationAsync(hit.Symbol, orHigh, 1.2m, stoppingToken);
                         if (string.Equals(entryCheck.Status, "waiting", StringComparison.OrdinalIgnoreCase))
                         {
                             continue;
                         }
 
+                        var oc = await scanner.GetOptionChainGreeksAsync(hit.Symbol, hit.Price, stoppingToken);
+                        if (oc.HasResistanceWall)
+                        {
+                            _alertedToday.Add(orbKey);
+                            logger.LogWarning("MarketMonitor 5m ORB skipped {Symbol}: heavy Call OI wall at ₹{Wall} near spot ₹{Spot}", hit.Symbol, oc.CallOiWall, hit.Price);
+                            continue;
+                        }
+
                         _alertedToday.Add(orbKey);
                         var slPrice = Math.Round(hit.Price * slFactor, 2);
                         var tgtPrice = Math.Round(hit.Price * tgtFactor, 2);
+                        var optText = !string.IsNullOrWhiteSpace(hit.SuggestedAtmOption)
+                            ? $" | ATM: {hit.SuggestedAtmOption} (Est. LTP ₹{hit.OptionLtp:F2})"
+                            : "";
 
                         var (created, skipNote) = await TryCreateStrategyApprovalAsync(
                             db, approvals, activeAccount, monitorTodayStartUtc,
@@ -364,7 +383,7 @@ public class MarketMonitorHostedService(
                             entryPrice: hit.Price,
                             stopLoss: slPrice,
                             target: tgtPrice,
-                            reason: $"5m ORB Breakout ({string.Join(", ", hit.Setups)}): {hit.Symbol} @ ₹{hit.Price} (RSI {hit.Rsi}).",
+                            reason: $"5m ORB Breakout ({string.Join(", ", hit.Setups)}): {hit.Symbol} @ ₹{hit.Price} (RSI {hit.Rsi}){optText}.",
                             durationSeconds: duration,
                             ct: stoppingToken);
 
@@ -375,6 +394,9 @@ public class MarketMonitorHostedService(
                                 $"<b>{hit.Symbol}</b> @ ₹{hit.Price:F2} (RSI {hit.Rsi})\n" +
                                 $"Setups: {string.Join(", ", hit.Setups)}\n" +
                                 $"Ref SL: ₹{slPrice:F2} | Ref Target: ₹{tgtPrice:F2}" +
+                                (!string.IsNullOrWhiteSpace(hit.SuggestedAtmOption)
+                                    ? $"\nBest Option: {hit.SuggestedAtmOption} (Est. LTP ₹{hit.OptionLtp:F2}, Δ {oc.Delta:F2})"
+                                    : "") +
                                 (created ? "" : $"\n<i>{skipNote}</i>"),
                                 stoppingToken);
                         }

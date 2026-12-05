@@ -354,10 +354,13 @@ def main():
         ) if ema21 > 0 else False
         is_pulling_back = (-0.30 <= dist_percent <= 0.35) and (recent_high > price or touched_ema_zone)
 
-        # Confirmation bounce: bullish close above 21-EMA + buffer (max ₹0.20 or 0.05%) + rising volume
+        # Confirmation bounce: check last COMPLETED 5m candle (prev_bar) OR live candle (last_bar)
+        # so an incomplete live 5m bar starting at 0 volume doesn't block valid bounces.
         bounce_buffer = max(0.20, round(price * 0.0005, 2))
-        bullish_candle = last_bar["close"] > last_bar["open"] and last_bar["close"] >= (ema21 + bounce_buffer)
-        volume_bounce = avg_vol <= 0 or last_bar["volume"] >= (avg_vol * 1.15)
+        completed_bullish = prev_bar["close"] > prev_bar["open"] and prev_bar["close"] >= (ema21 + bounce_buffer)
+        live_bullish = last_bar["close"] > last_bar["open"] and last_bar["close"] >= (ema21 + bounce_buffer)
+        bullish_candle = completed_bullish or live_bullish
+        volume_bounce = avg_vol <= 0 or prev_bar["volume"] >= (avg_vol * 1.10) or last_bar["volume"] >= (avg_vol * 1.15)
         crossed_prev_pullback = price >= (ema21 + bounce_buffer) and (prev_bar["low"] <= ema21 * 1.0035 or touched_ema_zone)
 
         if rotation_zone and htf_15m_ok and bullish_candle and volume_bounce and crossed_prev_pullback:

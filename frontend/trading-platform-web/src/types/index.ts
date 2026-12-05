@@ -142,6 +142,11 @@ export interface IndiaOrbHitDto {
   squareOff: string;
   sessionClose: string;
   timestamp?: string;
+  suggestedAtmOption?: string;
+  optionSymbol?: string;
+  optionLtp?: number;
+  optionStopLoss?: number;
+  optionTarget?: number;
 }
 
 export interface IndiaInsiderDealDto {

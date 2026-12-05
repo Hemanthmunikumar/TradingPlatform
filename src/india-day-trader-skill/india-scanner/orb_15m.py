@@ -109,6 +109,28 @@ def scan_symbol_orb(args_tuple):
         if rsi < 52.0 or rsi > 78.0:
             return None
 
+        # Best-value ATM Call Option pricing (reusing option_chain.py Black-Scholes / NSE chain)
+        step = 5.0 if price < 250 else (10.0 if price < 500 else (20.0 if price < 1000 else (50.0 if price < 2500 else (100.0 if price < 5000 else 250.0))))
+        strike = round(price / step) * step
+        strike_int = int(strike) if float(strike).is_integer() else strike
+        expiry_tag = datetime.now(timezone.utc).strftime("%y%b").upper()
+        atm_label = f"{strike_int} CE"
+        option_symbol = f"{sym}{expiry_tag}{strike_int}CE"
+        option_ltp = round(max(price * 0.028, 5.0), 2)
+        try:
+            import option_chain as oc_mod
+            oc_data = oc_mod.analyze(sym, price)
+            iv_dec = max((oc_data.get("ivPercent") or 24.0) / 100.0, 0.12)
+            strike_val = float(oc_data.get("atmStrike") or strike)
+            bs = oc_mod.black_scholes_call(price, strike_val, 15.0 / 365.0, 0.065, iv_dec)
+            if bs.get("theoreticalPrice", 0) > 1.0:
+                option_ltp = round(float(bs["theoreticalPrice"]), 2)
+            s_int = int(strike_val) if float(strike_val).is_integer() else strike_val
+            atm_label = f"{s_int} CE (Δ {oc_data.get('delta', 0.5):.2f})"
+            option_symbol = f"{sym}{expiry_tag}{s_int}CE"
+        except Exception:
+            pass
+
         return {
             "symbol": sym,
             "exchange": "NSE",
@@ -122,6 +144,11 @@ def scan_symbol_orb(args_tuple):
             "near_upper_circuit": False,
             "square_off": "15:12",
             "session_close": "15:15",
+            "suggested_atm_option": atm_label,
+            "option_symbol": option_symbol,
+            "option_ltp": option_ltp,
+            "option_sl": round(option_ltp * 0.90, 2),
+            "option_target": round(option_ltp * 1.20, 2),
             "timestamp": last_bar[0].astimezone(timezone.utc).isoformat(),
         }
     except Exception:

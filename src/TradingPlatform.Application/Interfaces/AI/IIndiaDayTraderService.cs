@@ -49,7 +49,12 @@ public record IndiaOrbHitDto(
     bool NearUpperCircuit,
     string SquareOff,
     string SessionClose,
-    DateTime? Timestamp = null
+    DateTime? Timestamp = null,
+    string? SuggestedAtmOption = null,
+    string? OptionSymbol = null,
+    decimal? OptionLtp = null,
+    decimal? OptionStopLoss = null,
+    decimal? OptionTarget = null
 );
 
 public record IndiaInsiderDealDto(

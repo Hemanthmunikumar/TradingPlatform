@@ -169,4 +169,33 @@ public class AuthController(
 
         return Ok(ApiResponse<bool>.Ok(true, "Password updated successfully. You can now sign in."));
     }
+
+    public record ChangePasswordRequest(string CurrentPassword, string NewPassword);
+
+    [Authorize]
+    [HttpPost("change-password")]
+    public async Task<IActionResult> ChangePassword([FromBody] ChangePasswordRequest request, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(request.CurrentPassword) || string.IsNullOrWhiteSpace(request.NewPassword))
+            return BadRequest(ApiResponse<object>.Fail("Current password and new password are required."));
+
+        if (request.NewPassword.Length < 8)
+            return BadRequest(ApiResponse<object>.Fail("New password must be at least 8 characters."));
+
+        var idStr = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
+                    ?? User.FindFirst("sub")?.Value;
+        if (!Guid.TryParse(idStr, out var userId))
+            return Unauthorized(ApiResponse<object>.Fail("Unauthorized user."));
+
+        var user = await dbContext.Users
+            .FirstOrDefaultAsync(u => u.Id == userId && u.IsActive, cancellationToken);
+
+        if (user == null || !passwordHasher.VerifyPassword(request.CurrentPassword, user.PasswordHash))
+            return BadRequest(ApiResponse<object>.Fail("Current password is incorrect."));
+
+        user.PasswordHash = passwordHasher.HashPassword(request.NewPassword);
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return Ok(ApiResponse<bool>.Ok(true, "Password changed successfully."));
+    }
 }

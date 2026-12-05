@@ -34,6 +34,11 @@ export const AccountSettingsPage: React.FC = () => {
   const [telegramUsername, setTelegramUsername] = useState<string | null>(null);
   const [telegramLinkUrl, setTelegramLinkUrl] = useState<string | null>(null);
   const [isLinkingTelegram, setIsLinkingTelegram] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [isChangingPwd, setIsChangingPwd] = useState(false);
+  const [pwdStatus, setPwdStatus] = useState<{ ok: boolean; msg: string } | null>(null);
 
   const [config, setConfig] = useState<AccountConfigurationDto>({
     maxCapitalAllocation: 500000,
@@ -321,6 +326,38 @@ export const AccountSettingsPage: React.FC = () => {
     setSuccessMsg(
       `Loaded recommended safe ${scope === 'all' ? 'Intraday + Delivery' : scope} defaults. Click "Save All Intraday & Delivery Rules" to apply.`
     );
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwdStatus(null);
+    if (!currentPassword || newPassword.length < 8) {
+      setPwdStatus({ ok: false, msg: 'Enter your current password and a new password (min 8 chars).' });
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPwdStatus({ ok: false, msg: 'New password and confirmation do not match.' });
+      return;
+    }
+    setIsChangingPwd(true);
+    try {
+      const res = await apiClient.post<ApiResponse<boolean>>('/auth/change-password', {
+        currentPassword,
+        newPassword,
+      });
+      if (res.data.success) {
+        setPwdStatus({ ok: true, msg: '✅ Password changed successfully.' });
+        setCurrentPassword('');
+        setNewPassword('');
+        setConfirmPassword('');
+      } else {
+        setPwdStatus({ ok: false, msg: res.data.message || 'Failed to change password.' });
+      }
+    } catch (err: any) {
+      setPwdStatus({ ok: false, msg: err.response?.data?.message || 'Failed to change password.' });
+    } finally {
+      setIsChangingPwd(false);
+    }
   };
 
   const handleSendTelegram = async () => {
@@ -1133,6 +1170,58 @@ export const AccountSettingsPage: React.FC = () => {
           <span><code className="text-sky-300">/help</code> Command list</span>
         </div>
       </div>
+
+      {/* Account Security: Change Password */}
+      <form onSubmit={handleChangePassword} className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
+        <div className="border-b border-slate-800 pb-3">
+          <h3 className="text-base font-bold text-white flex items-center gap-2">
+            <ShieldAlert size={16} className="text-amber-400" />
+            Account Security — Change Password
+          </h3>
+          <p className="text-xs text-slate-400 mt-0.5">
+            Update your StrikeSutra login password (minimum 8 characters).
+          </p>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <input
+            type="password"
+            value={currentPassword}
+            onChange={(e) => setCurrentPassword(e.target.value)}
+            placeholder="Current Password"
+            className="px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-lg text-xs text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+          />
+          <input
+            type="password"
+            value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)}
+            placeholder="New Password (min 8 chars)"
+            className="px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-lg text-xs text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+          />
+          <input
+            type="password"
+            value={confirmPassword}
+            onChange={(e) => setConfirmPassword(e.target.value)}
+            placeholder="Confirm New Password"
+            className="px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-lg text-xs text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+          />
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            {pwdStatus && (
+              <p className={`text-xs font-medium ${pwdStatus.ok ? 'text-emerald-300' : 'text-rose-400'}`}>
+                {pwdStatus.msg}
+              </p>
+            )}
+          </div>
+          <button
+            type="submit"
+            disabled={isChangingPwd}
+            className="px-5 py-2 bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 rounded-lg text-xs font-bold transition disabled:opacity-50"
+          >
+            {isChangingPwd ? 'Updating...' : 'Update Password'}
+          </button>
+        </div>
+      </form>
 
       {/* Confirmation Modal for Switching Trading Mode */}
       {showModeModal && selectedAccount && (

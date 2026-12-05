@@ -200,7 +200,7 @@ export const AiMarketExpertPage: React.FC = () => {
         apiClient.get<ApiResponse<PreMarketScanResponse>>(`/ai/skills/premarket-21ema?minGain=${minGain}&maxGain=${maxGain}&minVolume=${minVolume}`),
         apiClient.get<ApiResponse<IndiaOrbHitDto[]>>('/ai/skills/orb-breakouts'),
         apiClient.get<ApiResponse<IndiaInsiderDealDto[]>>('/ai/skills/insider-deals?limit=15'),
-        apiClient.get<ApiResponse<AiAnalysisResultDto[]>>('/ai/overview'),
+        apiClient.get<ApiResponse<AiAnalysisResultDto[]>>('/ai/overview?opportunitiesOnly=true'),
         apiClient.get<ApiResponse<string[]>>('/ai/special-monitor'),
         apiClient.get<ApiResponse<SpecialMonitorItemDto[]>>('/ai/special-monitor/details'),
         apiClient.get<ApiResponse<any[]>>('/trading-accounts'),
@@ -1550,9 +1550,9 @@ export const AiMarketExpertPage: React.FC = () => {
         <div className="space-y-4">
           <div className="p-4 rounded-xl bg-sky-950/20 border border-sky-600/30 text-xs">
             <span className="font-bold text-sky-300 text-sm block mb-1">
-              Opening-Range Breakouts (ORB 9:15 - 9:30 AM IST)
+              5m Opening-Range Breakouts (ORB 09:15 - 09:20 AM IST)
             </span>
-            Identifies stocks breaking above the 15-minute opening high with high turnover, Wilder's RSI confirmation, and CAS 15:12 square-off enforcement.
+            Identifies liquid F&amp;O stocks breaking above the 5-minute opening high with Call OI wall protection, Wilder&apos;s RSI confirmation, Best-Value ATM Option pricing, and CAS 15:12 square-off enforcement.
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1601,6 +1601,24 @@ export const AiMarketExpertPage: React.FC = () => {
                     </span>
                   </div>
 
+                  {h.suggestedAtmOption && (
+                    <div className="p-2.5 rounded-lg bg-sky-950/40 border border-sky-500/25 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div>
+                        <span className="text-[10px] text-sky-400 uppercase font-bold block">Best-Value ATM Option</span>
+                        <span className="font-mono font-bold text-sky-200">{h.suggestedAtmOption}</span>
+                        {h.optionSymbol && <span className="text-[10px] text-slate-400 ml-1.5 font-mono">({h.optionSymbol})</span>}
+                      </div>
+                      {h.optionLtp != null && (
+                        <div className="text-right font-mono">
+                          <span className="text-white font-bold">LTP: ₹{h.optionLtp.toFixed(2)}</span>
+                          <span className="block text-[10px] text-slate-400">
+                            SL ₹{(h.optionStopLoss ?? h.optionLtp * 0.9).toFixed(2)} / Tgt ₹{(h.optionTarget ?? h.optionLtp * 1.2).toFixed(2)}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   <div className="pt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800">
                     <span className="text-[11px] text-slate-400 flex items-center gap-1">
                       <Clock size={11} className="text-sky-400" />
@@ -1620,7 +1638,7 @@ export const AiMarketExpertPage: React.FC = () => {
                         className="flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-sky-500 to-emerald-600 hover:from-sky-400 hover:to-emerald-500 text-white rounded-lg text-xs font-bold shadow-md transition"
                       >
                         <Zap size={13} />
-                        Trigger Buy
+                        {h.suggestedAtmOption ? 'Trigger Buy (ATM Option + Equity)' : 'Trigger Buy'}
                       </button>
                     </div>
                   </div>

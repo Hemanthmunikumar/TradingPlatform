@@ -116,13 +116,13 @@ public class AiAdvisorController(
     }
     [HttpGet("overview")]
     [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<AiAnalysisResult>>), StatusCodes.Status200OK)]
-    public async Task<IActionResult> GetAiMarketOverview(CancellationToken ct)
+    public async Task<IActionResult> GetAiMarketOverview([FromQuery] bool opportunitiesOnly = false, CancellationToken ct = default)
     {
         var activeAccount = await dbContext.TradingAccounts
             .AsNoTracking()
             .FirstOrDefaultAsync(a => a.IsActive, ct);
 
-        var results = await aiAdvisorService.ScanHoldingsAndWatchlistAsync(activeAccount?.Id, ct);
+        var results = await aiAdvisorService.ScanHoldingsAndWatchlistAsync(activeAccount?.Id, ct, opportunitiesOnly);
         return Ok(ApiResponse<IReadOnlyList<AiAnalysisResult>>.Ok(results, "Market AI scan completed"));
     }
 

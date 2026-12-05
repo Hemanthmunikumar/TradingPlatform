@@ -215,7 +215,12 @@ public class IndiaDayTraderService(
                             h.TryGetProperty("near_upper_circuit", out var nuc) && nuc.GetBoolean(),
                             h.TryGetProperty("square_off", out var sq) ? sq.GetString() ?? "15:12" : "15:12",
                             h.TryGetProperty("session_close", out var sc) ? sc.GetString() ?? "15:15" : "15:15",
-                            h.TryGetProperty("timestamp", out var ts) ? ts.GetDateTime() : null
+                            h.TryGetProperty("timestamp", out var ts) ? ts.GetDateTime() : null,
+                            h.TryGetProperty("suggested_atm_option", out var atmOpt) ? atmOpt.GetString() : null,
+                            h.TryGetProperty("option_symbol", out var optSym) ? optSym.GetString() : null,
+                            GetNullableDecimal(h, "option_ltp"),
+                            GetNullableDecimal(h, "option_sl"),
+                            GetNullableDecimal(h, "option_target")
                         ));
                     }
                 }
