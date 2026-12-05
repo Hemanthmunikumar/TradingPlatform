@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 
 export const HelpSupportPage: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'upstox' | 'zerodha' | 'mock' | 'ai' | 'docker' | 'safety'>('ai');
+  const [activeTab, setActiveTab] = useState<'upstox' | 'zerodha' | 'mock' | 'ai' | 'telegram' | 'docker' | 'safety'>('ai');
   const [copiedText, setCopiedText] = useState<string | null>(null);
 
   const redirectUrl = `${window.location.origin}/brokers/callback`;
@@ -62,12 +62,13 @@ export const HelpSupportPage: React.FC = () => {
       {/* Tabs */}
       <div className="flex flex-wrap gap-2 border-b border-slate-800 pb-3">
         {[
-          { id: 'ai', label: '1. AI Co-Pilot & Trials', icon: Sparkles },
-          { id: 'upstox', label: '2. Upstox API Guide', icon: Zap },
+          { id: 'ai', label: '1. Strategies & OI Guide', icon: Sparkles },
+          { id: 'telegram', label: '2. Telegram & Alerts', icon: Zap },
           { id: 'zerodha', label: '3. Zerodha Kite Connect', icon: Key },
-          { id: 'mock', label: '4. Mock Simulator (Paper)', icon: Cpu },
-          { id: 'docker', label: '5. Docker & Database', icon: Server },
-          { id: 'safety', label: '6. Safety & 2s Buy Gate', icon: ShieldCheck },
+          { id: 'upstox', label: '4. Upstox API Guide', icon: Layers },
+          { id: 'mock', label: '5. Paper Simulator', icon: Cpu },
+          { id: 'safety', label: '6. Safety & 60s Gate', icon: ShieldCheck },
+          { id: 'docker', label: '7. Server & Database', icon: Server },
         ].map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;
@@ -117,69 +118,157 @@ export const HelpSupportPage: React.FC = () => {
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {/* Card 1: Existing Holdings Dip Accumulation */}
-            <div className="p-5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-3">
-              <div className="flex items-center gap-2 text-emerald-400 text-xs font-bold uppercase tracking-wider">
-                <Zap size={16} />
-                Holdings Dip Accumulation
-              </div>
-              <p className="text-xs text-slate-300 leading-relaxed">
-                The platform monitors your broker's portfolio holdings in real time. If fundamentally strong stocks pull back to oversold levels (RSI &lt; 38 or touching 50 EMA / VWAP intraday support), the AI raises a <strong>BUY THE DIP</strong> recommendation to average in at lower prices.
-              </p>
-              <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-slate-400 font-mono">
-                Trigger: RSI &lt; 38 + Holding P&amp;L down &gt; 1.5% + Daily Volume &gt; 1.2x Avg
-              </div>
-            </div>
-
-            {/* Card 2: Special Monitor Watchlist */}
-            <div className="p-5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-3">
-              <div className="flex items-center gap-2 text-sky-400 text-xs font-bold uppercase tracking-wider">
-                <Cpu size={16} />
-                Special Monitor Watchlist
-              </div>
-              <p className="text-xs text-slate-300 leading-relaxed">
-                Have a stock in mind (e.g. <code>ZOMATO</code>, <code>BEL</code>, <code>TATASTEEL</code>) but unsure of the exact entry point? Add it to the <strong>Special Monitor Watchlist</strong> in the AI Co-Pilot. The engine tracks 3-timeframe trend momentum and only issues a BUY when market structure confirms.
-              </p>
-              <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-slate-400 font-mono">
-                Type ticker symbol (e.g. HAL) &rarr; Click Add Stock &rarr; Live AI tracking active
-              </div>
-            </div>
-
-            {/* Card 3: 1-Click Interactive Test Trial */}
-            <div className="p-5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-3">
+            {/* Card 1: 21-EMA Pullback */}
+            <div className="p-5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-2.5">
               <div className="flex items-center gap-2 text-amber-400 text-xs font-bold uppercase tracking-wider">
-                <PlayCircle size={16} />
-                1-Click Mock Simulator Test Trial
+                <Zap size={16} />
+                1. 21-EMA Pullback (Two-Stage)
               </div>
               <p className="text-xs text-slate-300 leading-relaxed">
-                Want to see the entire trade lifecycle before trading real money? In the AI Co-Pilot page, click <strong>"⚡ Test 2s BUY Rejection Window"</strong>.
+                Finds liquid F&amp;O stocks up <strong>1.0%–2.5%</strong> in an uptrend (<code>9-EMA &gt; 21-EMA</code> &amp; 15m uptrend):
               </p>
-              <ul className="list-disc list-inside text-xs text-slate-300 space-y-1 pl-1">
-                <li>Simulates an algorithmic BUY signal on mock stocks.</li>
-                <li>Pops up the real-time <strong>2-second countdown toast</strong>.</li>
-                <li>You can click <em>"Reject"</em> to cancel, or let it auto-execute into the mock portfolio!</li>
+              <ul className="list-disc list-inside text-xs text-slate-300 space-y-1">
+                <li><strong>Stage A — READY AT 21-EMA:</strong> Watch-only notice when price dips to the 21-EMA. <em>No order is placed yet.</em></li>
+                <li><strong>Stage B — BOUNCE TRIGGERED:</strong> Sends a 60s order request only after a green 5m candle bounces above 21-EMA with volume.</li>
               </ul>
             </div>
 
-            {/* Card 4: Configurable AI Providers */}
-            <div className="p-5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-3">
-              <div className="flex items-center gap-2 text-purple-400 text-xs font-bold uppercase tracking-wider">
-                <Terminal size={16} />
-                Configurable AI Providers
+            {/* Card 2: 5m ORB Breakout */}
+            <div className="p-5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-2.5">
+              <div className="flex items-center gap-2 text-sky-400 text-xs font-bold uppercase tracking-wider">
+                <PlayCircle size={16} />
+                2. 5m ORB Breakout (09:15–09:20 IST)
               </div>
               <p className="text-xs text-slate-300 leading-relaxed">
-                Easily swap between Gemini Pro, Claude, OpenAI, or local models inside <code>appsettings.json</code>:
+                Marks the first 5-minute High/Low (<code>09:15–09:20 IST</code>) and triggers when a liquid F&amp;O stock breaks above that High with RSI &amp; volume confirmation.
               </p>
-              <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-slate-400 font-mono overflow-x-auto">
-                <pre>{`"AiAdvisor": {
-  "Provider": "GeminiPro", // or OpenAI, Claude, BuiltInQuant
-  "GeminiApiKey": "YOUR_API_KEY",
-  "Model": "gemini-1.5-pro"
-}`}</pre>
+              <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-slate-400">
+                Built-in guards skip spikes already &gt;1.0% above OR High and block trades running into a Call OI wall.
               </div>
-              <p className="text-[11px] text-slate-400">
-                * When no API key is set, the system uses its sub-millisecond C# quantitative expert engine automatically.
+            </div>
+
+            {/* Card 3: Reading Call OI Change & Put OI Change */}
+            <div className="p-5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-2.5">
+              <div className="flex items-center gap-2 text-emerald-400 text-xs font-bold uppercase tracking-wider">
+                <Sparkles size={16} />
+                3. How to Read Call &amp; Put OI Change
+              </div>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Every suggestion shows live NSE Option Chain smart-money flow:
               </p>
+              <ul className="list-disc list-inside text-xs text-slate-300 space-y-1">
+                <li><strong>Call OI Chg Negative (e.g. -2.16L) + Put OI Chg Positive (+2.45L):</strong> Strongest Bullish signal (Call sellers exiting + Put writers building support).</li>
+                <li><strong>Put OI Chg &gt; Call OI Chg:</strong> Bullish support building.</li>
+                <li><strong>Wall: ₹1,500:</strong> Heavy Call OI overhead — good place to book profit.</li>
+              </ul>
+            </div>
+
+            {/* Card 4: Auto-Select Best (Option vs Stock) */}
+            <div className="p-5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-2.5">
+              <div className="flex items-center gap-2 text-purple-400 text-xs font-bold uppercase tracking-wider">
+                <Cpu size={16} />
+                4. Option vs Stock (Auto-Select Best)
+              </div>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Under <strong>Risk &amp; Strategy &rarr; Intraday Instrument Mode</strong>, choose <em>Auto-Select Best</em>, <em>Equity Only</em>, or <em>Options Only</em>. The engine picks <strong>only one</strong> per symbol (never both):
+              </p>
+              <ul className="list-disc list-inside text-xs text-slate-300 space-y-1">
+                <li><strong>[OPTION]:</strong> Picked when Option OI/spread is liquid, IV &le; 40%, Bullish OI, and 1 lot fits your budget.</li>
+                <li><strong>[EQUITY]:</strong> Picked when Option spreads are wide, IV is high, or 1 lot exceeds your max order value.</li>
+              </ul>
+            </div>
+
+            {/* Card 5: Tabs Overview */}
+            <div className="p-5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-2.5 md:col-span-2">
+              <div className="flex items-center gap-2 text-indigo-400 text-xs font-bold uppercase tracking-wider">
+                <Layers size={16} />
+                5. AI Co-Pilot Tabs at a Glance
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs text-slate-300">
+                <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
+                  <strong className="text-emerald-300 block mb-1">Broker Portfolio</strong>
+                  Shows your existing Zerodha holdings, P&amp;L, and Hold/Book/Exit verdicts.
+                </div>
+                <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
+                  <strong className="text-sky-300 block mb-1">Special Monitor</strong>
+                  Live price, EMA &amp; RSI tracking for your custom priority watchlist.
+                </div>
+                <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
+                  <strong className="text-amber-300 block mb-1">AI Multi-Model</strong>
+                  Fresh F&amp;O <code>STRONG BUY</code> &amp; <code>BUY THE DIP</code> ideas (excludes existing holdings).
+                </div>
+                <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
+                  <strong className="text-purple-300 block mb-1">SEBI Whale Deals</strong>
+                  NSE Bulk &amp; Block institutional deals to spot smart-money accumulation.
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: TELEGRAM & ALERTS */}
+      {activeTab === 'telegram' && (
+        <div className="space-y-6">
+          <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-white flex items-center gap-2">
+                Telegram Bot Push Alerts (@Strikesutra_bot)
+                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-sky-500/20 text-sky-300 border border-sky-500/30">
+                  Mobile + Windows + macOS
+                </span>
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Get instant alerts even when your browser tab is closed or in the background.
+              </p>
+            </div>
+            <Link
+              to="/settings"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-sky-600 hover:bg-sky-500 text-white rounded-lg text-xs font-semibold transition self-start sm:self-auto"
+            >
+              Open Risk &amp; Strategy
+              <ArrowRight size={14} />
+            </Link>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="p-5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-2.5">
+              <div className="text-sky-400 text-xs font-bold uppercase tracking-wider">Step 1: Link Your Personal Telegram</div>
+              <ol className="list-decimal list-inside text-xs text-slate-300 space-y-1.5">
+                <li>Go to <strong>Risk &amp; Strategy</strong> &rarr; scroll to <strong>Telegram Bot Push Alerts</strong>.</li>
+                <li>Click <strong>Connect My Telegram</strong> — it opens <code>@Strikesutra_bot</code>.</li>
+                <li>Tap <strong>Start</strong> in Telegram once. Your login is now linked!</li>
+              </ol>
+            </div>
+
+            <div className="p-5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-2.5">
+              <div className="text-emerald-400 text-xs font-bold uppercase tracking-wider">Step 2: Private DM vs. Signal Group</div>
+              <ul className="list-disc list-inside text-xs text-slate-300 space-y-1.5">
+                <li><strong>Your Private DM:</strong> 60s trade approvals with 1-tap <strong>❌ REJECT ORDER NOW</strong>, order fills, Zerodha 06:00 IST re-auth reminders, and 15:35 IST EOD P&amp;L.</li>
+                <li><strong>Signal Group:</strong> Market-wide stock ideas &amp; NIFTY regime only (never shows your personal funds or orders).</li>
+              </ul>
+            </div>
+
+            <div className="p-5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-2.5 md:col-span-2">
+              <div className="text-amber-400 text-xs font-bold uppercase tracking-wider">Bot Commands (Tap <code>/</code> in Telegram — No Need to Memorize)</div>
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+                <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
+                  <code className="text-sky-300 font-bold">/status</code>
+                  <p className="text-slate-400 mt-1">Your active brokers, funds, NIFTY regime &amp; open positions.</p>
+                </div>
+                <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
+                  <code className="text-sky-300 font-bold">/pnl</code>
+                  <p className="text-slate-400 mt-1">Today&apos;s realized &amp; unrealized P&amp;L across all your brokers.</p>
+                </div>
+                <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
+                  <code className="text-rose-400 font-bold">/killswitch</code>
+                  <p className="text-slate-400 mt-1">Emergency halt all automated trading on your accounts.</p>
+                </div>
+                <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
+                  <code className="text-sky-300 font-bold">/help</code>
+                  <p className="text-slate-400 mt-1">Lists all available commands inside Telegram.</p>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -526,13 +615,13 @@ export const HelpSupportPage: React.FC = () => {
         <div className="space-y-6">
           <div className="p-4 rounded-xl bg-slate-900 border border-slate-800">
             <h2 className="text-base font-bold text-white flex items-center gap-2">
-              Risk Engine &amp; 2-Second BUY Rejection Window
+              Risk Engine &amp; 60-Second BUY Rejection Window
               <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30">
                 Safety First
               </span>
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Protecting your capital against flash crashes, rogue signals, and abnormal market volatility.
+              Protecting your capital with configurable approval countdowns, daily strategy caps, and automatic market-regime gates.
             </p>
           </div>
 
@@ -540,30 +629,27 @@ export const HelpSupportPage: React.FC = () => {
             <div className="p-5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-2">
               <div className="flex items-center gap-2 text-sky-400 text-xs font-bold uppercase tracking-wider">
                 <Clock size={16} />
-                Fast-Action 2-Second BUY Rejection Window
+                60-Second BUY Rejection Window (Web + Telegram)
               </div>
               <p className="text-xs text-slate-300 leading-relaxed">
-                Whenever an algorithmic strategy triggers a <strong>BUY</strong> signal, the platform raises a persistent real-time toast alert with an interactive 2-second countdown timer.
+                Whenever an automated strategy triggers a <strong>BUY</strong> signal, the platform opens a 60-second approval window (configurable in <strong>Risk &amp; Strategy</strong>):
               </p>
               <ul className="list-disc list-inside text-xs text-slate-300 space-y-1 pl-2">
-                <li>Click <strong>"Reject Trade"</strong> within 2 seconds to immediately cancel execution.</li>
-                <li>If not rejected, the order auto-dispatches cleanly to the broker adapter upon timer expiration.</li>
+                <li>Tap <strong>&quot;Reject&quot;</strong> in the Web toast or <strong>❌ REJECT ORDER NOW</strong> in Telegram to cancel immediately.</li>
+                <li>If <em>Auto-Execute on Timeout</em> is enabled, unrejected orders dispatch cleanly after the timer ends.</li>
               </ul>
             </div>
 
             <div className="p-5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-2">
               <div className="flex items-center gap-2 text-rose-400 text-xs font-bold uppercase tracking-wider">
                 <ShieldCheck size={16} />
-                19-Point Pre-Order Risk Verification
+                Automated Safety Gates &amp; Daily Limits
               </div>
-              <p className="text-xs text-slate-300 leading-relaxed">
-                Before any order touches an exchange or simulation, it must pass 19 automated risk checks:
-              </p>
               <ul className="list-disc list-inside text-xs text-slate-300 space-y-1 pl-2">
-                <li>Capital &amp; margin sufficiency check</li>
-                <li>Single-stock maximum exposure limit (e.g. max 20%)</li>
-                <li>Daily loss limit breaker (auto-halts if breached)</li>
-                <li>Mandatory Stop-Loss verification on all intraday positions</li>
+                <li><strong>NIFTY 50 Regime Gate:</strong> Pauses new Intraday longs automatically when NIFTY turns Bearish.</li>
+                <li><strong>Strategy Daily Caps:</strong> Enable/disable and cap daily orders per strategy (21-EMA, 5m ORB, Strong Buy).</li>
+                <li><strong>Zero Duplicate Orders:</strong> Never places both Stock and Option on the same symbol in a day.</li>
+                <li><strong>Reset Safe Defaults &amp; Password:</strong> Available anytime in <strong>Risk &amp; Strategy</strong>.</li>
               </ul>
             </div>
           </div>
