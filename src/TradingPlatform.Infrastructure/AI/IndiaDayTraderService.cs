@@ -896,7 +896,11 @@ public class IndiaDayTraderService(
 
             using var resp = await client.SendAsync(req, ct);
             if (!resp.IsSuccessStatusCode)
+            {
+                var errBody = await resp.Content.ReadAsStringAsync(ct);
+                logger.LogWarning("Kite /quote failed for {Symbol} ({Status}): {Body}", symbol, resp.StatusCode, errBody);
                 return null;
+            }
 
             using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
             if (!doc.RootElement.TryGetProperty("data", out var dataEl) || dataEl.ValueKind != JsonValueKind.Object)
@@ -1017,21 +1021,30 @@ public class IndiaDayTraderService(
 
         using var resp = await client.SendAsync(req, ct);
         if (!resp.IsSuccessStatusCode)
+        {
+            var errBody = await resp.Content.ReadAsStringAsync(ct);
+            logger.LogWarning("Kite /instruments/NFO failed ({Status}): {Body}", resp.StatusCode, errBody);
             return map;
+        }
 
-        using var stream = await resp.Content.ReadAsStreamAsync(ct);
-        using var reader = new StreamReader(stream);
+        await using var rawStream = await resp.Content.ReadAsStreamAsync(ct);
+        Stream readStream = rawStream;
+        if (resp.Content.Headers.ContentEncoding.Contains("gzip", StringComparer.OrdinalIgnoreCase))
+        {
+            readStream = new System.IO.Compression.GZipStream(rawStream, System.IO.Compression.CompressionMode.Decompress);
+        }
+        using var reader = new StreamReader(readStream);
         _ = await reader.ReadLineAsync(ct);
         while (await reader.ReadLineAsync(ct) is { } line)
         {
             var cols = line.Split(',');
             if (cols.Length < 10) continue;
-            var instType = cols[9].Trim();
+            var instType = cols[9].Trim().Trim('"');
             if (instType != "CE" && instType != "PE") continue;
             var underlying = cols[3].Trim().Trim('"');
             if (string.IsNullOrWhiteSpace(underlying)) continue;
-            if (!DateOnly.TryParse(cols[5].Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var expiry)) continue;
-            if (!decimal.TryParse(cols[6].Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out var strike)) continue;
+            if (!DateOnly.TryParse(cols[5].Trim().Trim('"'), CultureInfo.InvariantCulture, DateTimeStyles.None, out var expiry)) continue;
+            if (!decimal.TryParse(cols[6].Trim().Trim('"'), NumberStyles.Any, CultureInfo.InvariantCulture, out var strike)) continue;
 
             var item = new KiteNfoOptionContract(cols[2].Trim().Trim('"'), underlying, expiry, strike, instType);
             if (!map.TryGetValue(underlying, out var list))
@@ -1042,7 +1055,10 @@ public class IndiaDayTraderService(
             list.Add(item);
         }
 
-        memoryCache.Set(cacheKey, map, TimeSpan.FromHours(12));
+        if (map.Count > 0)
+            memoryCache.Set(cacheKey, map, TimeSpan.FromHours(12));
+        else
+            logger.LogWarning("Kite /instruments/NFO parsed 0 option contracts.");
         return map;
     }
 }
