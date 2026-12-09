@@ -451,10 +451,10 @@ export const AiMarketExpertPage: React.FC = () => {
     bullishOiConfirmed?: boolean;
     oiSource?: string;
   }) => {
-    if (item.oiSource !== 'nse-live') {
+    if (item.oiSource !== 'nse-live' && item.oiSource !== 'kite-live') {
       return (
         <div className="px-2.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-[11px] text-slate-400 font-mono">
-          OI Chg: Live NSE feed pending
+          OI Chg: Live feed pending (re-auth Zerodha if expired)
         </div>
       );
     }

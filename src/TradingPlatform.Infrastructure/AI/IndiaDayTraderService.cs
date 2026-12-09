@@ -1,16 +1,24 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using TradingPlatform.Application.Common;
 using TradingPlatform.Application.Interfaces.AI;
+using TradingPlatform.Domain.Enums;
+using TradingPlatform.Infrastructure.Persistence;
 
 namespace TradingPlatform.Infrastructure.AI;
 
 public class IndiaDayTraderService(
     IConfiguration configuration,
     IMemoryCache memoryCache,
-    ILogger<IndiaDayTraderService> logger) : IIndiaDayTraderService
+    ILogger<IndiaDayTraderService> logger,
+    IServiceScopeFactory? scopeFactory = null,
+    IHttpClientFactory? httpClientFactory = null) : IIndiaDayTraderService
 {
     private readonly string _skillsDirectory = ResolveSkillsDirectory();
 
@@ -106,6 +114,31 @@ public class IndiaDayTraderService(
                             s.TryGetProperty("bullishOiConfirmed", out var boi) && boi.GetBoolean(),
                             s.TryGetProperty("oiSource", out var ois) ? ois.GetString() ?? "black-scholes-fallback" : "black-scholes-fallback"
                         ));
+                    }
+                }
+
+                // Enrich with Kite NFO live OI / Option LTP when NSE direct chain is blocked
+                for (int i = 0; i < signalsList.Count; i++)
+                {
+                    var sig = signalsList[i];
+                    if (!string.Equals(sig.OiSource, "nse-live", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var oc = await GetOptionChainGreeksAsync(sig.Symbol, sig.SpotPrice, ct);
+                        if (string.Equals(oc.Source, "kite-live", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var optLtp = oc.OptionLtp ?? sig.OptionLtp;
+                            signalsList[i] = sig with
+                            {
+                                OptionLtp = optLtp,
+                                OptionStopLoss = optLtp > 0 ? Math.Round(optLtp * 0.90m, 2) : sig.OptionStopLoss,
+                                OptionTarget = optLtp > 0 ? Math.Round(optLtp * 1.20m, 2) : sig.OptionTarget,
+                                TotalCeChgOi = oc.TotalCeChgOi,
+                                TotalPeChgOi = oc.TotalPeChgOi,
+                                CallOiWall = oc.CallOiWall,
+                                BullishOiConfirmed = oc.BullishOiConfirmed,
+                                OiSource = oc.Source
+                            };
+                        }
                     }
                 }
 
@@ -239,6 +272,30 @@ public class IndiaDayTraderService(
         catch (Exception ex)
         {
             logger.LogError(ex, "Failed scanning ORB breakouts.");
+        }
+
+        for (int i = 0; i < hits.Count; i++)
+        {
+            var hit = hits[i];
+            if (!string.Equals(hit.OiSource, "nse-live", StringComparison.OrdinalIgnoreCase))
+            {
+                var oc = await GetOptionChainGreeksAsync(hit.Symbol, hit.Price, ct);
+                if (string.Equals(oc.Source, "kite-live", StringComparison.OrdinalIgnoreCase))
+                {
+                    var optLtp = oc.OptionLtp ?? hit.OptionLtp ?? 0m;
+                    hits[i] = hit with
+                    {
+                        OptionLtp = optLtp > 0 ? optLtp : hit.OptionLtp,
+                        OptionStopLoss = optLtp > 0 ? Math.Round(optLtp * 0.90m, 2) : hit.OptionStopLoss,
+                        OptionTarget = optLtp > 0 ? Math.Round(optLtp * 1.20m, 2) : hit.OptionTarget,
+                        TotalCeChgOi = oc.TotalCeChgOi,
+                        TotalPeChgOi = oc.TotalPeChgOi,
+                        CallOiWall = oc.CallOiWall,
+                        BullishOiConfirmed = oc.BullishOiConfirmed,
+                        OiSource = oc.Source
+                    };
+                }
+            }
         }
 
         return hits;
@@ -637,6 +694,13 @@ public class IndiaDayTraderService(
                     r.TryGetProperty("bullishOiConfirmed", out var boi) && boi.GetBoolean(),
                     r.TryGetProperty("optionLiquid", out var olq) && olq.GetBoolean()
                 );
+
+                if (!string.Equals(dto.Source, "nse-live", StringComparison.OrdinalIgnoreCase))
+                {
+                    var kiteDto = await TryFetchKiteOptionChainAsync(cleanSymbol, dto.SpotPrice > 0 ? dto.SpotPrice : spotPrice, dto, ct);
+                    if (kiteDto != null) dto = kiteDto;
+                }
+
                 memoryCache.Set(cacheKey, dto, TimeSpan.FromMinutes(2));
                 return dto;
             }
@@ -646,7 +710,8 @@ public class IndiaDayTraderService(
             logger.LogWarning(ex, "option_chain.py check failed for {Symbol}", cleanSymbol);
         }
 
-        return new OptionChainGreeksDto(cleanSymbol, spotPrice, spotPrice, null, null, null, null, 25m, 0.5m, 0m, 0m, false, "unavailable", DateTime.UtcNow);
+        var fallback = new OptionChainGreeksDto(cleanSymbol, spotPrice, spotPrice, null, null, null, null, 25m, 0.5m, 0m, 0m, false, "unavailable", DateTime.UtcNow);
+        return await TryFetchKiteOptionChainAsync(cleanSymbol, spotPrice, fallback, ct) ?? fallback;
     }
 
     public async Task<IReadOnlyDictionary<string, LiveMarketQuoteDto>> GetLiveQuotesAsync(
@@ -770,5 +835,214 @@ public class IndiaDayTraderService(
         var stderr = await stderrTask;
 
         return (process.ExitCode, stdout, stderr);
+    }
+
+    private sealed record KiteNfoOptionContract(string TradingSymbol, string Underlying, DateOnly Expiry, decimal Strike, string InstrumentType);
+
+    private async Task<OptionChainGreeksDto?> TryFetchKiteOptionChainAsync(
+        string symbol,
+        decimal spotPrice,
+        OptionChainGreeksDto baseDto,
+        CancellationToken ct)
+    {
+        if (scopeFactory == null || httpClientFactory == null || spotPrice <= 0)
+            return null;
+
+        try
+        {
+            using var scope = scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
+            var encryption = scope.ServiceProvider.GetRequiredService<ICredentialEncryptionService>();
+
+            var conn = await db.BrokerConnections
+                .AsNoTracking()
+                .Include(b => b.BrokerProvider)
+                .Where(b => b.IsActive && b.IsAuthenticated && b.BrokerProvider.Code == BrokerCode.Zerodha && !string.IsNullOrWhiteSpace(b.EncryptedAccessToken))
+                .FirstOrDefaultAsync(ct);
+
+            if (conn == null || (conn.TokenExpiresAtUtc.HasValue && conn.TokenExpiresAtUtc.Value <= DateTime.UtcNow))
+                return null;
+
+            var apiKey = encryption.Decrypt(conn.EncryptedApiKey);
+            var accessToken = encryption.Decrypt(conn.EncryptedAccessToken!);
+            var client = httpClientFactory.CreateClient();
+
+            var nfoByUnderlying = await GetKiteNfoInstrumentsAsync(client, apiKey, accessToken, ct);
+            if (!nfoByUnderlying.TryGetValue(symbol, out var contracts) || contracts.Count == 0)
+                return null;
+
+            var istNow = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, TimeZoneInfo.FindSystemTimeZoneById(
+                OperatingSystem.IsWindows() ? "India Standard Time" : "Asia/Kolkata"));
+            var todayIst = DateOnly.FromDateTime(istNow);
+
+            var nearestExpiry = contracts.Where(c => c.Expiry >= todayIst).MinBy(c => c.Expiry)?.Expiry;
+            if (nearestExpiry == null) return null;
+
+            var expiryContracts = contracts.Where(c => c.Expiry == nearestExpiry).ToList();
+            var strikes = expiryContracts.Select(c => c.Strike).Distinct().OrderBy(s => s).ToList();
+            if (strikes.Count == 0) return null;
+
+            var atmStrike = strikes.MinBy(s => Math.Abs(s - spotPrice));
+            var atmIdx = strikes.IndexOf(atmStrike);
+            var selectedStrikes = strikes.Skip(Math.Max(0, atmIdx - 4)).Take(9).ToHashSet();
+
+            var selectedContracts = expiryContracts.Where(c => selectedStrikes.Contains(c.Strike)).ToList();
+            if (selectedContracts.Count == 0) return null;
+
+            var queryParams = string.Join("&", selectedContracts.Select(c => $"i=NFO:{Uri.EscapeDataString(c.TradingSymbol)}"));
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"https://api.kite.trade/quote?{queryParams}");
+            req.Headers.TryAddWithoutValidation("X-Kite-Version", "3");
+            req.Headers.TryAddWithoutValidation("Authorization", $"token {apiKey}:{accessToken}");
+
+            using var resp = await client.SendAsync(req, ct);
+            if (!resp.IsSuccessStatusCode)
+                return null;
+
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+            if (!doc.RootElement.TryGetProperty("data", out var dataEl) || dataEl.ValueKind != JsonValueKind.Object)
+                return null;
+
+            long totalCeOi = 0, totalPeOi = 0, totalCeChg = 0, totalPeChg = 0;
+            long bestCeOi = -1, bestCeChg = 0, bestPeOi = -1;
+            decimal? callWall = null, putWall = null;
+            long atmCeOi = 0, atmCeVol = 0;
+            decimal? atmCeLtp = null, atmCeSpreadPct = null;
+
+            foreach (var c in selectedContracts)
+            {
+                if (!dataEl.TryGetProperty($"NFO:{c.TradingSymbol}", out var qEl))
+                    continue;
+
+                var oi = qEl.TryGetProperty("oi", out var oiEl) && oiEl.TryGetInt64(out var oiVal) ? oiVal : 0L;
+                var oiLow = qEl.TryGetProperty("oi_day_low", out var oilEl) && oilEl.TryGetInt64(out var oilVal) ? oilVal : oi;
+                var baseKey = $"kite:oi:base:{todayIst:yyyyMMdd}:{c.TradingSymbol}";
+                if (!memoryCache.TryGetValue(baseKey, out long baselineOi))
+                {
+                    baselineOi = oiLow > 0 && oiLow <= oi ? oiLow : oi;
+                    memoryCache.Set(baseKey, baselineOi, TimeSpan.FromHours(14));
+                }
+                var chgOi = oi - baselineOi;
+
+                if (c.InstrumentType == "CE")
+                {
+                    totalCeOi += oi;
+                    totalCeChg += chgOi;
+                    if (c.Strike >= spotPrice && oi > bestCeOi)
+                    {
+                        bestCeOi = oi;
+                        bestCeChg = chgOi;
+                        callWall = c.Strike;
+                    }
+                    if (c.Strike == atmStrike)
+                    {
+                        atmCeOi = oi;
+                        atmCeVol = qEl.TryGetProperty("volume", out var vEl) && vEl.TryGetInt64(out var vVal) ? vVal : 0L;
+                        atmCeLtp = qEl.TryGetProperty("last_price", out var lpEl) && lpEl.TryGetDecimal(out var lpVal) ? lpVal : null;
+                        if (qEl.TryGetProperty("depth", out var depthEl))
+                        {
+                            decimal bid = 0m, ask = 0m;
+                            if (depthEl.TryGetProperty("buy", out var bArr) && bArr.ValueKind == JsonValueKind.Array && bArr.GetArrayLength() > 0)
+                                bid = bArr[0].TryGetProperty("price", out var bp) && bp.TryGetDecimal(out var bpv) ? bpv : 0m;
+                            if (depthEl.TryGetProperty("sell", out var sArr) && sArr.ValueKind == JsonValueKind.Array && sArr.GetArrayLength() > 0)
+                                ask = sArr[0].TryGetProperty("price", out var sp) && sp.TryGetDecimal(out var spv) ? spv : 0m;
+                            if (ask > 0 && bid > 0 && ask >= bid)
+                                atmCeSpreadPct = Math.Round(((ask - bid) / ask) * 100m, 2);
+                        }
+                    }
+                }
+                else
+                {
+                    totalPeOi += oi;
+                    totalPeChg += chgOi;
+                    if (c.Strike <= spotPrice && oi > bestPeOi)
+                    {
+                        bestPeOi = oi;
+                        putWall = c.Strike;
+                    }
+                }
+            }
+
+            if (totalCeOi <= 0 && totalPeOi <= 0)
+                return null;
+
+            decimal? pcr = totalCeOi > 0 ? Math.Round((decimal)totalPeOi / totalCeOi, 2) : null;
+            decimal? chgOiPcr = totalCeChg > 0 ? Math.Round((decimal)totalPeChg / totalCeChg, 2) : null;
+            var bullishOi = (totalPeChg > 0 && totalCeChg <= 0) || (totalPeChg > 0 && totalCeChg > 0 && totalPeChg >= totalCeChg);
+            var hasWall = callWall.HasValue && spotPrice > 0 && ((callWall.Value - spotPrice) / spotPrice) <= 0.006m && bestCeOi > bestPeOi * 1.8m && bestCeChg >= 0;
+            var optionLiquid = atmCeOi >= 500 && atmCeVol >= 50 && (!atmCeSpreadPct.HasValue || atmCeSpreadPct.Value <= 2.5m);
+
+            return baseDto with
+            {
+                SpotPrice = spotPrice,
+                AtmStrike = atmStrike,
+                Pcr = pcr ?? baseDto.Pcr,
+                CallOiWall = callWall ?? baseDto.CallOiWall,
+                PutOiWall = putWall ?? baseDto.PutOiWall,
+                HasResistanceWall = hasWall,
+                Source = "kite-live",
+                Timestamp = DateTime.UtcNow,
+                TotalCeChgOi = totalCeChg,
+                TotalPeChgOi = totalPeChg,
+                ChgOiPcr = chgOiPcr,
+                AtmCeOi = atmCeOi,
+                AtmCeSpreadPct = atmCeSpreadPct,
+                OptionLtp = atmCeLtp is > 0 ? atmCeLtp : baseDto.OptionLtp,
+                BullishOiConfirmed = bullishOi,
+                OptionLiquid = optionLiquid
+            };
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Zerodha Kite NFO Option Chain fetch failed for {Symbol}", symbol);
+            return null;
+        }
+    }
+
+    private async Task<Dictionary<string, List<KiteNfoOptionContract>>> GetKiteNfoInstrumentsAsync(
+        HttpClient client,
+        string apiKey,
+        string accessToken,
+        CancellationToken ct)
+    {
+        var istNow = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, TimeZoneInfo.FindSystemTimeZoneById(
+            OperatingSystem.IsWindows() ? "India Standard Time" : "Asia/Kolkata"));
+        var cacheKey = $"kite:nfo:instruments:{istNow:yyyyMMdd}";
+        if (memoryCache.TryGetValue(cacheKey, out Dictionary<string, List<KiteNfoOptionContract>>? cached) && cached != null)
+            return cached;
+
+        var map = new Dictionary<string, List<KiteNfoOptionContract>>(StringComparer.OrdinalIgnoreCase);
+        using var req = new HttpRequestMessage(HttpMethod.Get, "https://api.kite.trade/instruments/NFO");
+        req.Headers.TryAddWithoutValidation("X-Kite-Version", "3");
+        req.Headers.TryAddWithoutValidation("Authorization", $"token {apiKey}:{accessToken}");
+
+        using var resp = await client.SendAsync(req, ct);
+        if (!resp.IsSuccessStatusCode)
+            return map;
+
+        using var stream = await resp.Content.ReadAsStreamAsync(ct);
+        using var reader = new StreamReader(stream);
+        _ = await reader.ReadLineAsync(ct);
+        while (await reader.ReadLineAsync(ct) is { } line)
+        {
+            var cols = line.Split(',');
+            if (cols.Length < 10) continue;
+            var instType = cols[9].Trim();
+            if (instType != "CE" && instType != "PE") continue;
+            var underlying = cols[3].Trim().Trim('"');
+            if (string.IsNullOrWhiteSpace(underlying)) continue;
+            if (!DateOnly.TryParse(cols[5].Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var expiry)) continue;
+            if (!decimal.TryParse(cols[6].Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out var strike)) continue;
+
+            var item = new KiteNfoOptionContract(cols[2].Trim().Trim('"'), underlying, expiry, strike, instType);
+            if (!map.TryGetValue(underlying, out var list))
+            {
+                list = [];
+                map[underlying] = list;
+            }
+            list.Add(item);
+        }
+
+        memoryCache.Set(cacheKey, map, TimeSpan.FromHours(12));
+        return map;
     }
 }

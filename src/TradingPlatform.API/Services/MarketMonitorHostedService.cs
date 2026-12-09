@@ -510,8 +510,10 @@ public class MarketMonitorHostedService(
 
     private static string FormatOiChgTag(OptionChainGreeksDto oc)
     {
-        if (!string.Equals(oc.Source, "nse-live", StringComparison.OrdinalIgnoreCase))
-            return " | OI Chg: Live NSE pending";
+        var isLive = string.Equals(oc.Source, "nse-live", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(oc.Source, "kite-live", StringComparison.OrdinalIgnoreCase);
+        if (!isLive)
+            return " | OI Chg: Live feed pending (Re-auth Zerodha)";
 
         var ceL = oc.TotalCeChgOi / 100000m;
         var peL = oc.TotalPeChgOi / 100000m;
@@ -559,8 +561,10 @@ public class MarketMonitorHostedService(
         // Auto-Select Best: check OI/Chg-OI confirmation, liquidity/spread, IV, time, and budget
         var timeOk = time < new TimeOnly(14, 30);
         var ivOk = oc.IvPercent <= 40m;
-        var oiOk = oc.BullishOiConfirmed || oc.Source != "nse-live";
-        var spreadOk = oc.OptionLiquid || oc.Source != "nse-live";
+        var isLiveOi = string.Equals(oc.Source, "nse-live", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(oc.Source, "kite-live", StringComparison.OrdinalIgnoreCase);
+        var oiOk = oc.BullishOiConfirmed || !isLiveOi;
+        var spreadOk = oc.OptionLiquid || !isLiveOi;
         var budgetOk = optionLtp <= maxOrderVal;
 
         if (timeOk && ivOk && oiOk && spreadOk && budgetOk && oc.Delta >= 0.42m && oc.Delta <= 0.65m)
