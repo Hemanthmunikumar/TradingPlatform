@@ -931,6 +931,17 @@ public class IndiaDayTraderService(
         return (process.ExitCode, stdout, stderr);
     }
 
+    private static long GetJsonLong(JsonElement el, string prop)
+    {
+        if (!el.TryGetProperty(prop, out var val)) return 0L;
+        if (val.ValueKind == JsonValueKind.Number)
+        {
+            if (val.TryGetInt64(out var l)) return l;
+            if (val.TryGetDecimal(out var d)) return (long)Math.Round(d);
+        }
+        return 0L;
+    }
+
     private sealed record UpstoxUnderlyingOptionMeta(string UnderlyingKey, List<DateOnly> Expiries);
 
     private async Task<OptionChainGreeksDto?> TryFetchUpstoxOptionChainAsync(
@@ -954,21 +965,42 @@ public class IndiaDayTraderService(
                 .Where(b => b.IsActive && b.IsAuthenticated && b.BrokerProvider.Code == BrokerCode.Upstox && !string.IsNullOrWhiteSpace(b.EncryptedAccessToken))
                 .FirstOrDefaultAsync(ct);
 
-            if (conn == null || (conn.TokenExpiresAtUtc.HasValue && conn.TokenExpiresAtUtc.Value <= DateTime.UtcNow))
+            if (conn == null)
+            {
+                logger.LogWarning("Upstox option/chain skipped for {Symbol}: no active authenticated Upstox BrokerConnection found.", symbol);
                 return null;
+            }
+            if (conn.TokenExpiresAtUtc.HasValue && conn.TokenExpiresAtUtc.Value <= DateTime.UtcNow)
+            {
+                logger.LogWarning("Upstox option/chain skipped for {Symbol}: token expired at {Expiry}", symbol, conn.TokenExpiresAtUtc);
+                return null;
+            }
 
             var accessToken = encryption.Decrypt(conn.EncryptedAccessToken!);
+            if (string.IsNullOrWhiteSpace(accessToken))
+            {
+                logger.LogWarning("Upstox option/chain skipped for {Symbol}: decrypted access token is empty.", symbol);
+                return null;
+            }
+
             var client = httpClientFactory.CreateClient();
 
             var metaMap = await GetUpstoxOptionMetaAsync(client, ct);
             if (!metaMap.TryGetValue(symbol, out var meta) || meta.Expiries.Count == 0)
+            {
+                logger.LogWarning("Upstox option/chain skipped for {Symbol}: symbol not found in NSE.json.gz meta (count={Count}).", symbol, metaMap.Count);
                 return null;
+            }
 
             var istNow = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, TimeZoneInfo.FindSystemTimeZoneById(
                 OperatingSystem.IsWindows() ? "India Standard Time" : "Asia/Kolkata"));
             var todayIst = DateOnly.FromDateTime(istNow);
             var nearestExpiry = meta.Expiries.Where(d => d >= todayIst).OrderBy(d => d).FirstOrDefault();
-            if (nearestExpiry == default) return null;
+            if (nearestExpiry == default)
+            {
+                logger.LogWarning("Upstox option/chain skipped for {Symbol}: no expiry >= {Today}.", symbol, todayIst);
+                return null;
+            }
 
             var url = $"https://api.upstox.com/v2/option/chain?instrument_key={Uri.EscapeDataString(meta.UnderlyingKey)}&expiry_date={nearestExpiry:yyyy-MM-dd}";
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
@@ -983,9 +1015,14 @@ public class IndiaDayTraderService(
                 return null;
             }
 
-            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+            var rawBody = await resp.Content.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(rawBody);
             if (!doc.RootElement.TryGetProperty("data", out var dataArr) || dataArr.ValueKind != JsonValueKind.Array || dataArr.GetArrayLength() == 0)
+            {
+                logger.LogWarning("Upstox option/chain returned empty data for {Symbol} ({Key} {Expiry}): {Body}",
+                    symbol, meta.UnderlyingKey, nearestExpiry, rawBody.Length > 300 ? rawBody[..300] : rawBody);
                 return null;
+            }
 
             long totalCeOi = 0, totalPeOi = 0, totalCeChg = 0, totalPeChg = 0;
             long bestCeOi = -1, bestCeChg = 0, bestPeOi = -1;
@@ -1007,8 +1044,8 @@ public class IndiaDayTraderService(
 
                 if (row.TryGetProperty("call_options", out var ceObj) && ceObj.TryGetProperty("market_data", out var ceMd))
                 {
-                    var oi = ceMd.TryGetProperty("oi", out var oiEl) && oiEl.TryGetInt64(out var oiVal) ? oiVal : 0L;
-                    var prevOi = ceMd.TryGetProperty("prev_oi", out var poEl) && poEl.TryGetInt64(out var poVal) ? poVal : oi;
+                    var oi = GetJsonLong(ceMd, "oi");
+                    var prevOi = ceMd.TryGetProperty("prev_oi", out _) ? GetJsonLong(ceMd, "prev_oi") : oi;
                     var chg = oi - prevOi;
                     totalCeOi += oi;
                     totalCeChg += chg;
@@ -1022,8 +1059,8 @@ public class IndiaDayTraderService(
 
                 if (row.TryGetProperty("put_options", out var peObj) && peObj.TryGetProperty("market_data", out var peMd))
                 {
-                    var oi = peMd.TryGetProperty("oi", out var oiEl) && oiEl.TryGetInt64(out var oiVal) ? oiVal : 0L;
-                    var prevOi = peMd.TryGetProperty("prev_oi", out var poEl) && poEl.TryGetInt64(out var poVal) ? poVal : oi;
+                    var oi = GetJsonLong(peMd, "oi");
+                    var prevOi = peMd.TryGetProperty("prev_oi", out _) ? GetJsonLong(peMd, "prev_oi") : oi;
                     totalPeOi += oi;
                     totalPeChg += (oi - prevOi);
                     if (strike <= liveSpot && oi > bestPeOi)
@@ -1035,7 +1072,10 @@ public class IndiaDayTraderService(
             }
 
             if (totalCeOi <= 0 && totalPeOi <= 0)
+            {
+                logger.LogWarning("Upstox option/chain parsed 0 total OI for {Symbol} ({Rows} rows)", symbol, strikeRows.Count);
                 return null;
+            }
 
             var atmRow = strikeRows.MinBy(r => Math.Abs(r.Strike - liveSpot));
             decimal atmStrike = atmRow.Strike > 0 ? atmRow.Strike : baseDto.AtmStrike;
@@ -1047,8 +1087,8 @@ public class IndiaDayTraderService(
             {
                 if (atmCe.TryGetProperty("market_data", out var md))
                 {
-                    atmCeOi = md.TryGetProperty("oi", out var oEl) && oEl.TryGetInt64(out var oVal) ? oVal : 0L;
-                    atmCeVol = md.TryGetProperty("volume", out var vEl) && vEl.TryGetInt64(out var vVal) ? vVal : 0L;
+                    atmCeOi = GetJsonLong(md, "oi");
+                    atmCeVol = GetJsonLong(md, "volume");
                     atmCeLtp = md.TryGetProperty("ltp", out var lEl) && lEl.TryGetDecimal(out var lVal) ? lVal : null;
                     var bid = md.TryGetProperty("bid_price", out var bEl) && bEl.TryGetDecimal(out var bVal) ? bVal : 0m;
                     var ask = md.TryGetProperty("ask_price", out var aEl) && aEl.TryGetDecimal(out var aVal) ? aVal : 0m;
