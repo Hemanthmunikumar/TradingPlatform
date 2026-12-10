@@ -32,8 +32,9 @@ export const BrokerCallbackPage: React.FC = () => {
         return;
       }
 
-      // Retrieve connectionId from state parameter or localStorage
-      const connectionId = state || localStorage.getItem('tp_pending_oauth_connection_id');
+      // Retrieve connectionId from state parameter (only if it is a valid UUID) or localStorage
+      const isUuid = state && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(state);
+      const connectionId = (isUuid ? state : null) || localStorage.getItem('tp_pending_oauth_connection_id');
       if (!connectionId) {
         setStatus('error');
         setErrorDetails('Unable to determine broker connection ID for OAuth callback. Please retry login from the Brokers page.');

@@ -157,7 +157,7 @@ export const BrokersPage: React.FC = () => {
       localStorage.setItem('tp_pending_oauth_connection_id', connectionId);
       const res = await apiClient.post<ApiResponse<{ authorizationUrl?: string; authUrl?: string }>>(
         `/brokers/connections/${connectionId}/auth-url`,
-        { redirectUri }
+        { redirectUri, state: connectionId }
       );
       const authUrl = res.data.data?.authorizationUrl || (res.data.data as any)?.authUrl;
       if (res.data.success && authUrl) {
