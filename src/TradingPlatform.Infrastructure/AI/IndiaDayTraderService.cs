@@ -1150,9 +1150,14 @@ public class IndiaDayTraderService(
             return cached;
 
         var map = new Dictionary<string, (string? Key, HashSet<DateOnly> Expiries)>(StringComparer.OrdinalIgnoreCase);
-        using var resp = await client.GetAsync("https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz", ct);
+        using var metaReq = new HttpRequestMessage(HttpMethod.Get, "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz");
+        metaReq.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (compatible; StrikeSutra/1.0)");
+        using var resp = await client.SendAsync(metaReq, ct);
         if (!resp.IsSuccessStatusCode)
+        {
+            logger.LogWarning("Upstox NSE.json.gz download failed with status {StatusCode}", resp.StatusCode);
             return new Dictionary<string, UpstoxUnderlyingOptionMeta>();
+        }
 
         await using var rawStream = await resp.Content.ReadAsStreamAsync(ct);
         await using var gz = new System.IO.Compression.GZipStream(rawStream, System.IO.Compression.CompressionMode.Decompress);
