@@ -73,6 +73,10 @@ export const approvalsApi = {
     });
     return res.data;
   },
+  accept: async (approvalId: string, reason?: string) => {
+    const res = await apiClient.post(`/trade-approvals/${approvalId}/accept`, { reason });
+    return res.data;
+  },
   reject: async (approvalId: string, reason?: string) => {
     const res = await apiClient.post(`/trade-approvals/${approvalId}/reject`, { reason });
     return res.data;

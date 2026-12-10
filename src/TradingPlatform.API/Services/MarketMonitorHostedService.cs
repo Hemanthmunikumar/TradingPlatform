@@ -282,6 +282,12 @@ public class MarketMonitorHostedService(
                         logger.LogWarning("MarketMonitor skipped {Symbol}: heavy Call OI wall at ₹{Wall} near spot ₹{Spot}", sig.Symbol, oc.CallOiWall, sig.SpotPrice);
                         continue;
                     }
+                    if (string.Equals(oc.Source, "upstox-live", StringComparison.OrdinalIgnoreCase) && !oc.BullishOiConfirmed)
+                    {
+                        _alertedToday.Add(key);
+                        logger.LogInformation("MarketMonitor skipped {Symbol}: bearish live Option Chain OI (CE Chg: {Ce}, PE Chg: {Pe})", sig.Symbol, oc.TotalCeChgOi, oc.TotalPeChgOi);
+                        continue;
+                    }
 
                     _alertedToday.Add(key);
                     var topHeadline = news.Items.FirstOrDefault()?.Title;
@@ -337,8 +343,8 @@ public class MarketMonitorHostedService(
                     }
                 }
 
-                // 5-min ORB Breakouts between 09:20 and 14:45 IST
-                if (time >= new TimeOnly(9, 20) && time <= new TimeOnly(14, 45))
+                // 5-min ORB Breakouts between 09:25 and 11:30 IST (avoid opening noise & afternoon fakeouts)
+                if (time >= new TimeOnly(9, 25) && time <= new TimeOnly(11, 30))
                 {
                     var orbHits = await scanner.ScanOrbBreakoutsAsync(null, (int)Math.Max(20, minPrice), 50000000, stoppingToken);
                     foreach (var hit in orbHits.Where(h => !h.NearUpperCircuit && h.Setups.Count > 0))
@@ -356,15 +362,15 @@ public class MarketMonitorHostedService(
                         }
 
                         var orHigh = ParseOrbHigh(hit.Setups);
-                        // Max extension guard: avoid chasing spikes already >1.0% above 5m OR High
-                        if (orHigh.HasValue && orHigh.Value > 0 && ((hit.Price - orHigh.Value) / orHigh.Value) > 0.010m)
+                        // Max extension guard: avoid chasing spikes already >0.8% above 5m OR High
+                        if (orHigh.HasValue && orHigh.Value > 0 && ((hit.Price - orHigh.Value) / orHigh.Value) > 0.008m)
                         {
                             _alertedToday.Add(orbKey);
-                            logger.LogInformation("MarketMonitor 5m ORB skipped {Symbol}: extended >1.0% above OR High ₹{OrHigh} (LTP ₹{Price})", hit.Symbol, orHigh.Value, hit.Price);
+                            logger.LogInformation("MarketMonitor 5m ORB skipped {Symbol}: extended >0.8% above OR High ₹{OrHigh} (LTP ₹{Price})", hit.Symbol, orHigh.Value, hit.Price);
                             continue;
                         }
 
-                        var entryCheck = await scanner.CheckEntryConfirmationAsync(hit.Symbol, orHigh, 1.2m, stoppingToken);
+                        var entryCheck = await scanner.CheckEntryConfirmationAsync(hit.Symbol, orHigh, 1.5m, stoppingToken);
                         if (string.Equals(entryCheck.Status, "waiting", StringComparison.OrdinalIgnoreCase))
                         {
                             continue;
@@ -375,6 +381,12 @@ public class MarketMonitorHostedService(
                         {
                             _alertedToday.Add(orbKey);
                             logger.LogWarning("MarketMonitor 5m ORB skipped {Symbol}: heavy Call OI wall at ₹{Wall} near spot ₹{Spot}", hit.Symbol, oc.CallOiWall, hit.Price);
+                            continue;
+                        }
+                        if (string.Equals(oc.Source, "upstox-live", StringComparison.OrdinalIgnoreCase) && !oc.BullishOiConfirmed)
+                        {
+                            _alertedToday.Add(orbKey);
+                            logger.LogInformation("MarketMonitor 5m ORB skipped {Symbol}: bearish live Option Chain OI (CE Chg: {Ce}, PE Chg: {Pe})", hit.Symbol, oc.TotalCeChgOi, oc.TotalPeChgOi);
                             continue;
                         }
 

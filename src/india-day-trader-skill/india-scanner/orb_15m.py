@@ -99,14 +99,35 @@ def scan_symbol_orb(args_tuple):
             return None
 
         prev_close = float(meta.get("chartPreviousClose") or meta.get("previousClose") or day_bars[0][1])
-        # True ORB breakout: price holding above OR High with recent 5m bar closing above OR High AND green on day
-        recent_closed_above = any(b[4] > or_high for b in post_or_bars[-2:])
-        if not (recent_closed_above and price > or_high and price > prev_close):
+
+        # Compute intraday VWAP from today's 5m bars
+        tpv = sum(((b[2] + b[3] + b[4]) / 3.0) * b[5] for b in day_bars if b[5] > 0)
+        tot_v = sum(b[5] for b in day_bars if b[5] > 0)
+        vwap = (tpv / tot_v) if tot_v > 0 else 0.0
+
+        # Use the latest COMPLETED 5m candle (avoid unclosed bar repainting)
+        trigger_bar = post_or_bars[-2] if len(post_or_bars) >= 2 else post_or_bars[-1]
+        t_open, t_high, t_low, t_close, t_vol = trigger_bar[1], trigger_bar[2], trigger_bar[3], trigger_bar[4], trigger_bar[5]
+
+        # Strong bullish close above OR High, above VWAP, and low upper wick (<= 35% of candle range)
+        candle_range = max(t_high - t_low, 0.0)
+        upper_wick_ok = candle_range <= 0.0 or ((t_high - t_close) <= 0.35 * candle_range)
+        non_zero_vols = [b[5] for b in day_bars[-15:] if b[5] > 0]
+        avg_5m_vol = (sum(non_zero_vols) / len(non_zero_vols)) if non_zero_vols else 0.0
+        vol_surge_ok = avg_5m_vol <= 0 or t_vol >= (avg_5m_vol * 1.5)
+
+        ext_pct = ((price - or_high) / or_high) if or_high > 0 else 0.0
+        vwap_ok = vwap <= 0 or price >= vwap
+
+        if not (t_close > t_open and t_close > or_high and price > or_high and price > prev_close and upper_wick_ok and vol_surge_ok and vwap_ok):
+            return None
+        if ext_pct < 0.001 or ext_pct > 0.008:
             return None
 
         all_closes = [b[4] for b in bars[-40:]]
         rsi = compute_rsi(all_closes, 14)
-        if rsi < 52.0 or rsi > 78.0:
+        # Sweet spot RSI (55-68): avoid exhausted overbought spikes (> 68)
+        if rsi < 55.0 or rsi > 68.0:
             return None
 
         # Best-value ATM Call Option pricing (reusing option_chain.py Black-Scholes / NSE chain)

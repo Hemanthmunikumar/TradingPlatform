@@ -88,6 +88,88 @@ public class TradeApprovalService(
         return dto;
     }
 
+    public async Task<ApprovalDecisionResultDto> AcceptApprovalAsync(
+        Guid approvalId,
+        string? reason = null,
+        Guid? decidedByUserId = null,
+        CancellationToken ct = default)
+    {
+        var approval = await dbContext.PendingTradeApprovals
+            .Include(p => p.TradingAccount)
+            .FirstOrDefaultAsync(p => p.Id == approvalId, ct);
+
+        if (approval == null)
+        {
+            return new ApprovalDecisionResultDto(false, "Trade approval record not found.", "NotFound", DateTime.UtcNow);
+        }
+
+        if (approval.Status != ApprovalStatus.Pending)
+        {
+            return new ApprovalDecisionResultDto(false, $"Approval has already been resolved as '{approval.Status}'.", approval.Status.ToString(), DateTime.UtcNow);
+        }
+
+        var instrument = await dbContext.Instruments
+            .FirstOrDefaultAsync(i => i.TradingSymbol == approval.Symbol, ct);
+
+        if (instrument == null)
+        {
+            instrument = new Instrument
+            {
+                TradingSymbol = approval.Symbol,
+                Exchange = approval.Symbol.Contains("CE", StringComparison.OrdinalIgnoreCase) || approval.Symbol.Contains("PE", StringComparison.OrdinalIgnoreCase) ? "NFO" : "NSE",
+                CompanyName = approval.CompanyName ?? approval.Symbol,
+                LotSize = 1,
+                TickSize = 0.05m,
+                IsActive = true
+            };
+            dbContext.Instruments.Add(instrument);
+            await dbContext.SaveChangesAsync(ct);
+        }
+
+        // Manual Accept skips disabled auto-execution / risk schedule / strategy toggle configurations
+        approval.Status = ApprovalStatus.Approved;
+        approval.DecidedAtUtc = DateTime.UtcNow;
+        approval.DecidedByUserId = decidedByUserId ?? approval.UserId;
+        approval.DecisionReason = reason ?? "Manually accepted by user (skipped disabled config gates)";
+
+        var orderRequest = new CreateOrderRequest(
+            TradingAccountId: approval.TradingAccountId,
+            InstrumentId: instrument.Id,
+            Symbol: approval.Symbol,
+            Side: "Buy",
+            OrderType: "Market",
+            ProductType: "MIS",
+            Quantity: approval.Quantity,
+            Price: approval.IndicativePrice,
+            StopLoss: approval.StopLoss,
+            Target: approval.Target,
+            PendingTradeApprovalId: approval.Id
+        );
+
+        try
+        {
+            var order = await orderService.CreateOrderAsync(orderRequest, ct);
+            var submitted = await orderService.SubmitOrderAsync(order.Id, ct);
+            await dbContext.SaveChangesAsync(ct);
+
+            var msg = $"Order executed: {submitted.BrokerOrderId ?? submitted.Id.ToString()}";
+            logger.LogInformation("BUY Approval {ApprovalId} MANUALLY ACCEPTED by user. {Message}", approval.Id, msg);
+            await notificationService.PublishApprovalDecisionAsync(approval.Id, "Approved", msg, ct);
+
+            return new ApprovalDecisionResultDto(true, msg, "Approved", DateTime.UtcNow);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Manual Accept execution failed for approval {ApprovalId}", approval.Id);
+            approval.Status = ApprovalStatus.Rejected;
+            approval.DecisionReason = $"Manual accept execution failed: {ex.Message}";
+            await dbContext.SaveChangesAsync(ct);
+            await notificationService.PublishApprovalDecisionAsync(approval.Id, "Rejected", approval.DecisionReason, ct);
+
+            return new ApprovalDecisionResultDto(false, approval.DecisionReason, "Rejected", DateTime.UtcNow);
+        }
+    }
+
     public async Task<ApprovalDecisionResultDto> RejectApprovalAsync(
         Guid approvalId,
         string? reason = null,

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { BellRing, Clock, ShieldAlert, XCircle, ExternalLink } from 'lucide-react';
+import { BellRing, CheckCircle2, Clock, ShieldAlert, XCircle, ExternalLink } from 'lucide-react';
 import { approvalsApi } from '../api/client';
 import { signalRClient } from '../services/signalr';
 import type { PendingTradeApprovalDto } from '../types';
@@ -32,7 +32,7 @@ function sendDesktopNotification(app: PendingTradeApprovalDto, secs: number) {
   if (typeof window === 'undefined' || !('Notification' in window)) return;
   if (Notification.permission !== 'granted') return;
   try {
-    const n = new Notification(`🔔 BUY ${app.symbol} (${secs}s to Reject)`, {
+    const n = new Notification(`🔔 BUY ${app.symbol} (${secs}s • Accept / Reject)`, {
       body: `${app.quantity} shares @ ₹${app.indicativePrice.toFixed(2)}\n${app.reason}`,
       tag: `approval-${app.id}`,
       requireInteraction: true,
@@ -50,6 +50,7 @@ export const BuyApprovalToast: React.FC = () => {
   const [pending, setPending] = useState<PendingTradeApprovalDto[]>([]);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [rejectingId, setRejectingId] = useState<string | null>(null);
+  const [acceptingId, setAcceptingId] = useState<string | null>(null);
   const [notifPerm, setNotifPerm] = useState<NotificationPermission>(
     typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'denied'
   );
@@ -147,6 +148,19 @@ export const BuyApprovalToast: React.FC = () => {
     };
   }, [pending]);
 
+  const handleAccept = async (id: string) => {
+    setAcceptingId(id);
+    try {
+      await approvalsApi.accept(id, 'Manually accepted by user from countdown alert');
+      setPending((prev) => prev.filter((a) => a.id !== id));
+      window.dispatchEvent(new Event('approval-updated'));
+    } catch {
+      setPending((prev) => prev.filter((a) => a.id !== id));
+    } finally {
+      setAcceptingId(null);
+    }
+  };
+
   const handleReject = async (id: string) => {
     setRejectingId(id);
     try {
@@ -229,8 +243,16 @@ export const BuyApprovalToast: React.FC = () => {
 
             <div className="flex items-center gap-2 pt-1">
               <button
+                onClick={() => handleAccept(app.id)}
+                disabled={acceptingId === app.id || rejectingId === app.id}
+                className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow transition disabled:opacity-50"
+              >
+                <CheckCircle2 size={14} />
+                {acceptingId === app.id ? 'Ordering...' : 'Accept'}
+              </button>
+              <button
                 onClick={() => handleReject(app.id)}
-                disabled={rejectingId === app.id}
+                disabled={rejectingId === app.id || acceptingId === app.id}
                 className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow transition disabled:opacity-50"
               >
                 <XCircle size={14} />
@@ -238,10 +260,10 @@ export const BuyApprovalToast: React.FC = () => {
               </button>
               <Link
                 to="/approvals"
-                className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1 border border-slate-700"
+                className="px-2.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1 border border-slate-700"
+                title="Open Approvals"
               >
                 <ExternalLink size={12} />
-                Approvals
               </Link>
             </div>
           </div>

@@ -21,6 +21,28 @@ public class TradeApprovalsController(IMediator mediator) : ControllerBase
         return CreatedAtAction(nameof(GetPendingApprovals), new { tradingAccountId = approval.TradingAccountId }, approval);
     }
 
+    [HttpPost("{id:guid}/accept")]
+    public async Task<ActionResult<ApprovalDecisionResultDto>> AcceptApproval(
+        Guid id,
+        [FromBody] RejectApprovalRequest? request,
+        CancellationToken ct)
+    {
+        Guid? userId = null;
+        var sub = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? User.FindFirst("sub")?.Value;
+        if (Guid.TryParse(sub, out var parsed))
+        {
+            userId = parsed;
+        }
+
+        var result = await mediator.Send(new AcceptApprovalCommand(id, request?.Reason, userId), ct);
+        if (!result.Success)
+        {
+            return BadRequest(result);
+        }
+
+        return Ok(result);
+    }
+
     [HttpPost("{id:guid}/reject")]
     public async Task<ActionResult<ApprovalDecisionResultDto>> RejectApproval(
         Guid id,

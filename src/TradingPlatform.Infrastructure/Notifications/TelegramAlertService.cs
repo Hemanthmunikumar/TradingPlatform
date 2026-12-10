@@ -103,6 +103,7 @@ public class TelegramAlertService(
                 {
                     new[]
                     {
+                        new { text = "✅ ACCEPT ORDER NOW", callback_data = $"accept:{approvalId}" },
                         new { text = "❌ REJECT ORDER NOW", callback_data = $"reject:{approvalId}" }
                     }
                 }

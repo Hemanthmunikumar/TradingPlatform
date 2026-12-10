@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Clock, RefreshCw, ShieldAlert, XCircle } from 'lucide-react';
+import { CheckCircle2, Clock, RefreshCw, ShieldAlert, XCircle } from 'lucide-react';
 import { apiClient, approvalsApi } from '../api/client';
 import { signalRClient } from '../services/signalr';
 import type { ApiResponse, PendingTradeApprovalDto, TradingAccountDto } from '../types';
@@ -11,6 +11,7 @@ export const ApprovalsPage: React.FC = () => {
   const [isLiveMode, setIsLiveMode] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [rejectingId, setRejectingId] = useState<string | null>(null);
+  const [acceptingId, setAcceptingId] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [historyFilter, setHistoryFilter] = useState<'today' | 'all'>('today');
 
@@ -104,6 +105,21 @@ export const ApprovalsPage: React.FC = () => {
         return Number((prev - 0.1).toFixed(1));
       });
     }, 100);
+  };
+
+  const handleAccept = async (id: string) => {
+    setAcceptingId(id);
+    try {
+      await approvalsApi.accept(id, 'Manually accepted by user from Pending Approvals');
+      setPendingApprovals((prev) => prev.filter((a) => a.id !== id));
+      window.dispatchEvent(new Event('approval-updated'));
+      await loadApprovals();
+    } catch (err) {
+      console.error('Failed to accept approval', err);
+      await loadApprovals();
+    } finally {
+      setAcceptingId(null);
+    }
   };
 
   const handleReject = async (id: string) => {
@@ -205,14 +221,24 @@ export const ApprovalsPage: React.FC = () => {
                 <p className="text-xs text-slate-400">{app.reason}</p>
               </div>
 
-              <button
-                onClick={() => handleReject(app.id)}
-                disabled={rejectingId === app.id}
-                className="flex items-center gap-1.5 px-5 py-2.5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold rounded-lg shadow-lg shadow-rose-600/30 uppercase tracking-wider transition disabled:opacity-50 shrink-0"
-              >
-                <XCircle size={14} />
-                {rejectingId === app.id ? 'Rejecting...' : 'REJECT ORDER NOW'}
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  onClick={() => handleAccept(app.id)}
+                  disabled={acceptingId === app.id || rejectingId === app.id}
+                  className="flex items-center gap-1.5 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold rounded-lg shadow-lg shadow-emerald-600/30 uppercase tracking-wider transition disabled:opacity-50"
+                >
+                  <CheckCircle2 size={14} />
+                  {acceptingId === app.id ? 'Ordering...' : 'ACCEPT ORDER NOW'}
+                </button>
+                <button
+                  onClick={() => handleReject(app.id)}
+                  disabled={rejectingId === app.id || acceptingId === app.id}
+                  className="flex items-center gap-1.5 px-4 py-2.5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold rounded-lg shadow-lg shadow-rose-600/30 uppercase tracking-wider transition disabled:opacity-50"
+                >
+                  <XCircle size={14} />
+                  {rejectingId === app.id ? 'Rejecting...' : 'REJECT ORDER NOW'}
+                </button>
+              </div>
             </div>
 
             <div className="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">

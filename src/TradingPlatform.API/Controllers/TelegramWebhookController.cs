@@ -121,8 +121,9 @@ public class TelegramWebhookController(
             : "";
         var data = cq.TryGetProperty("data", out var dEl) ? dEl.GetString() ?? "" : "";
 
-        if (!data.StartsWith("reject:", StringComparison.OrdinalIgnoreCase)
-            || !Guid.TryParse(data.AsSpan(7), out var approvalId))
+        var isAccept = data.StartsWith("accept:", StringComparison.OrdinalIgnoreCase);
+        var isReject = data.StartsWith("reject:", StringComparison.OrdinalIgnoreCase);
+        if ((!isAccept && !isReject) || !Guid.TryParse(data.AsSpan(7), out var approvalId))
             return;
 
         var approval = await dbContext.PendingTradeApprovals
@@ -148,7 +149,19 @@ public class TelegramWebhookController(
 
         if (!isOwner)
         {
-            await telegramService.AnswerCallbackQueryAsync(cqId, "⛔ Only the account owner can reject this order.", ct);
+            await telegramService.AnswerCallbackQueryAsync(cqId, "⛔ Only the account owner can decide this order.", ct);
+            return;
+        }
+
+        if (isAccept)
+        {
+            var acceptRes = await approvalService.AcceptApprovalAsync(approvalId, "Accepted via Telegram 1-tap button", owner!.Id, ct);
+            await telegramService.AnswerCallbackQueryAsync(cqId, acceptRes.Message, ct);
+            await telegramService.SendToChatIdAsync(fromId,
+                acceptRes.Success
+                    ? $"✅ <b>Order Accepted &amp; Placed via Telegram</b>\n{approval.Symbol} × {approval.Quantity}: {acceptRes.Message}"
+                    : $"⚠️ <b>Accept Failed:</b> {acceptRes.Message}",
+                ct);
             return;
         }
 

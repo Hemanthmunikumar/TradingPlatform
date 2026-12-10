@@ -1,4 +1,5 @@
 using System.Net.Http.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using TradingPlatform.Application.Common;
 using TradingPlatform.Application.Interfaces.Adapters;
@@ -69,8 +70,13 @@ public class UpstoxBrokerAdapter : IBrokerAdapter, IBrokerAuthentication, IMarke
             if (res.IsSuccessStatusCode)
             {
                 var body = await res.Content.ReadFromJsonAsync<UpstoxTokenResponse>();
+                if (string.IsNullOrWhiteSpace(body?.AccessToken))
+                {
+                    return new TokenExchangeResult(string.Empty, null, DateTime.UtcNow, false, "Upstox OAuth returned an empty access token.");
+                }
+
                 return new TokenExchangeResult(
-                    AccessToken: body?.AccessToken ?? string.Empty,
+                    AccessToken: body.AccessToken,
                     RefreshToken: null,
                     ExpiresAtUtc: DateTime.UtcNow.AddHours(12),
                     Success: true,
@@ -159,5 +165,5 @@ public class UpstoxBrokerAdapter : IBrokerAdapter, IBrokerAuthentication, IMarke
         return Task.FromResult(new FundsDetails(account.AvailableFunds, 0m, account.AvailableFunds, 0m));
     }
 
-    private record UpstoxTokenResponse(string? AccessToken);
+    private record UpstoxTokenResponse([property: JsonPropertyName("access_token")] string? AccessToken);
 }

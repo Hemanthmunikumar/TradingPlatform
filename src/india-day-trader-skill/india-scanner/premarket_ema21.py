@@ -126,11 +126,13 @@ def fetch_single_chart_quote(symbol: str) -> tuple[str, dict | None, list[dict]]
             lows = q_obj.get("low", [])
             closes = q_obj.get("close", [])
             vols = q_obj.get("volume", [])
+            timestamps = chart[0].get("timestamp") or []
             ohlcv = []
-            for o, h, l, c, v in zip(opens, highs, lows, closes, vols):
+            for ts_val, o, h, l, c, v in zip(timestamps, opens, highs, lows, closes, vols):
                 if None in (o, h, l, c):
                     continue
                 ohlcv.append({
+                    "ts": int(ts_val) if ts_val is not None else 0,
                     "open": float(o),
                     "high": float(h),
                     "low": float(l),
@@ -346,6 +348,17 @@ def main():
         avg_vol = (sum(b["volume"] for b in ohlcv[-20:]) / min(20, len(ohlcv))) if ohlcv else 0.0
         last_bar = ohlcv[-1] if ohlcv else {"open": price, "high": price, "low": price, "close": price, "volume": 0}
         prev_bar = ohlcv[-2] if len(ohlcv) >= 2 else last_bar
+        prev_prev_bar = ohlcv[-3] if len(ohlcv) >= 3 else prev_bar
+
+        # Intraday VWAP filter (today's bars only) to avoid catching falling knives below VWAP
+        vwap = 0.0
+        if ohlcv and ohlcv[-1].get("ts", 0) > 0:
+            latest_day_utc = datetime.fromtimestamp(ohlcv[-1]["ts"], tz=timezone.utc).date()
+            today_bars = [b for b in ohlcv if b.get("ts", 0) > 0 and datetime.fromtimestamp(b["ts"], tz=timezone.utc).date() == latest_day_utc and b["volume"] > 0]
+            tot_v = sum(b["volume"] for b in today_bars)
+            if tot_v > 0:
+                vwap = sum(((b["high"] + b["low"] + b["close"]) / 3.0) * b["volume"] for b in today_bars) / tot_v
+        vwap_ok = vwap <= 0.0 or price >= vwap
 
         # Pullback detection: quiet pullback into 21-EMA zone
         touched_ema_zone = any(
@@ -354,18 +367,23 @@ def main():
         ) if ema21 > 0 else False
         is_pulling_back = (-0.30 <= dist_percent <= 0.35) and (recent_high > price or touched_ema_zone)
 
-        # Confirmation bounce: check last COMPLETED 5m candle (prev_bar) OR live candle (last_bar)
-        # so an incomplete live 5m bar starting at 0 volume doesn't block valid bounces.
+        # Confirmation bounce: COMPLETED 5m candle only (never trigger on unclosed bar)
+        # Must close bullish above 21-EMA, break prior candle high, have <=40% upper wick, and 1.25x volume
         bounce_buffer = max(0.20, round(price * 0.0005, 2))
-        completed_bullish = prev_bar["close"] > prev_bar["open"] and prev_bar["close"] >= (ema21 + bounce_buffer)
-        live_bullish = last_bar["close"] > last_bar["open"] and last_bar["close"] >= (ema21 + bounce_buffer)
-        bullish_candle = completed_bullish or live_bullish
-        volume_bounce = avg_vol <= 0 or prev_bar["volume"] >= (avg_vol * 1.10) or last_bar["volume"] >= (avg_vol * 1.15)
+        prev_range = max(prev_bar["high"] - prev_bar["low"], 0.0)
+        prev_wick_ok = prev_range <= 0.0 or ((prev_bar["high"] - prev_bar["close"]) <= 0.40 * prev_range)
+        bullish_candle = (
+            prev_bar["close"] > prev_bar["open"]
+            and prev_bar["close"] >= (ema21 + bounce_buffer)
+            and prev_bar["close"] > prev_prev_bar["high"]
+            and prev_wick_ok
+        )
+        volume_bounce = avg_vol <= 0 or prev_bar["volume"] >= (avg_vol * 1.25)
         crossed_prev_pullback = price >= (ema21 + bounce_buffer) and (prev_bar["low"] <= ema21 * 1.0035 or touched_ema_zone)
 
-        if rotation_zone and htf_15m_ok and bullish_candle and volume_bounce and crossed_prev_pullback:
+        if rotation_zone and htf_15m_ok and vwap_ok and bullish_candle and volume_bounce and crossed_prev_pullback:
             status = "ACTIVE_BUY_AT_21EMA"
-        elif rotation_zone and htf_15m_ok and is_pulling_back:
+        elif rotation_zone and htf_15m_ok and vwap_ok and is_pulling_back:
             status = "READY_AT_21EMA"
         else:
             status = "MONITORING_PULLBACK"

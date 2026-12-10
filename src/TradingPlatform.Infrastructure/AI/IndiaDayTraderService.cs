@@ -637,7 +637,7 @@ public class IndiaDayTraderService(
                     r.TryGetProperty("summary", out var sum) ? sum.GetString() ?? "" : "",
                     r.TryGetProperty("timestamp", out var ts) ? ts.GetDateTime() : DateTime.UtcNow
                 );
-                memoryCache.Set(cacheKey, dto, TimeSpan.FromMinutes(2));
+                memoryCache.Set(cacheKey, dto, TimeSpan.FromSeconds(30));
                 return dto;
             }
         }
@@ -704,7 +704,7 @@ public class IndiaDayTraderService(
                     if (liveDto != null) dto = liveDto;
                 }
 
-                memoryCache.Set(cacheKey, dto, TimeSpan.FromMinutes(2));
+                memoryCache.Set(cacheKey, dto, TimeSpan.FromSeconds(30));
                 return dto;
             }
         }
@@ -763,7 +763,10 @@ public class IndiaDayTraderService(
                     }
                 }
                 if (dict.Count > 0)
-                    memoryCache.Set<IReadOnlyDictionary<string, LiveMarketQuoteDto>>(cacheKey, dict, TimeSpan.FromSeconds(60));
+                {
+                    await TryEnrichLiveQuotesFromUpstoxAsync(dict, ct);
+                    memoryCache.Set<IReadOnlyDictionary<string, LiveMarketQuoteDto>>(cacheKey, dict, TimeSpan.FromSeconds(20));
+                }
             }
         }
         catch (Exception ex)
@@ -772,6 +775,92 @@ public class IndiaDayTraderService(
         }
 
         return dict;
+    }
+
+    private async Task TryEnrichLiveQuotesFromUpstoxAsync(Dictionary<string, LiveMarketQuoteDto> quotes, CancellationToken ct)
+    {
+        if (scopeFactory == null || httpClientFactory == null || quotes.Count == 0)
+            return;
+
+        try
+        {
+            using var scope = scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
+            var encryption = scope.ServiceProvider.GetRequiredService<ICredentialEncryptionService>();
+
+            var conn = await db.BrokerConnections
+                .AsNoTracking()
+                .Include(b => b.BrokerProvider)
+                .Where(b => b.IsActive && b.IsAuthenticated && b.BrokerProvider.Code == BrokerCode.Upstox && !string.IsNullOrWhiteSpace(b.EncryptedAccessToken))
+                .FirstOrDefaultAsync(ct);
+
+            if (conn == null || (conn.TokenExpiresAtUtc.HasValue && conn.TokenExpiresAtUtc.Value <= DateTime.UtcNow))
+                return;
+
+            var accessToken = encryption.Decrypt(conn.EncryptedAccessToken!);
+            if (string.IsNullOrWhiteSpace(accessToken))
+                return;
+
+            var client = httpClientFactory.CreateClient();
+            var metaMap = await GetUpstoxOptionMetaAsync(client, ct);
+            var keyToSymbol = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var sym in quotes.Keys)
+            {
+                if (metaMap.TryGetValue(sym, out var meta) && !string.IsNullOrWhiteSpace(meta.UnderlyingKey))
+                    keyToSymbol[meta.UnderlyingKey] = sym;
+            }
+            if (keyToSymbol.Count == 0)
+                return;
+
+            var joinedKeys = string.Join(",", keyToSymbol.Keys.Take(50));
+            var url = $"https://api.upstox.com/v2/market-quote/quotes?instrument_key={Uri.EscapeDataString(joinedKeys)}";
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.TryAddWithoutValidation("Accept", "application/json");
+            req.Headers.TryAddWithoutValidation("Authorization", $"Bearer {accessToken}");
+
+            using var resp = await client.SendAsync(req, ct);
+            if (!resp.IsSuccessStatusCode)
+                return;
+
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+            if (!doc.RootElement.TryGetProperty("data", out var dataObj) || dataObj.ValueKind != JsonValueKind.Object)
+                return;
+
+            foreach (var prop in dataObj.EnumerateObject())
+            {
+                var qEl = prop.Value;
+                var instToken = qEl.TryGetProperty("instrument_token", out var itEl) ? itEl.GetString() : null;
+                var tradingSym = qEl.TryGetProperty("symbol", out var syEl) ? syEl.GetString() : null;
+                string? matchedSym = null;
+                if (!string.IsNullOrWhiteSpace(instToken) && keyToSymbol.TryGetValue(instToken, out var m1))
+                    matchedSym = m1;
+                else if (!string.IsNullOrWhiteSpace(tradingSym) && quotes.ContainsKey(tradingSym))
+                    matchedSym = tradingSym;
+
+                if (matchedSym == null || !quotes.TryGetValue(matchedSym, out var existing))
+                    continue;
+
+                var ltp = qEl.TryGetProperty("last_price", out var lpEl) && lpEl.TryGetDecimal(out var lpVal) ? lpVal : existing.Price;
+                var vol = qEl.TryGetProperty("volume", out var vEl) && vEl.TryGetInt64(out var vVal) ? vVal : existing.Volume;
+                var prevClose = existing.PrevClose;
+                if (qEl.TryGetProperty("ohlc", out var ohlc) && ohlc.TryGetProperty("close", out var clEl) && clEl.TryGetDecimal(out var clVal) && clVal > 0)
+                    prevClose = clVal;
+                var chgPct = prevClose > 0 ? Math.Round(((ltp - prevClose) / prevClose) * 100m, 2) : existing.ChangePercent;
+
+                quotes[matchedSym] = existing with
+                {
+                    Price = ltp > 0 ? ltp : existing.Price,
+                    PrevClose = prevClose,
+                    ChangePercent = chgPct,
+                    Volume = vol > 0 ? vol : existing.Volume,
+                    Timestamp = DateTime.UtcNow
+                };
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex, "Upstox live quote enrichment skipped");
+        }
     }
 
     private static string SanitizeSymbol(string symbol)

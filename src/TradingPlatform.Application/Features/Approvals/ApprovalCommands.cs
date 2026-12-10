@@ -14,6 +14,16 @@ public class CreateTradeApprovalCommandHandler(ITradeApprovalService approvalSer
     }
 }
 
+public record AcceptApprovalCommand(Guid ApprovalId, string? Reason = null, Guid? DecidedByUserId = null) : IRequest<ApprovalDecisionResultDto>;
+
+public class AcceptApprovalCommandHandler(ITradeApprovalService approvalService) : IRequestHandler<AcceptApprovalCommand, ApprovalDecisionResultDto>
+{
+    public Task<ApprovalDecisionResultDto> Handle(AcceptApprovalCommand command, CancellationToken cancellationToken)
+    {
+        return approvalService.AcceptApprovalAsync(command.ApprovalId, command.Reason, command.DecidedByUserId, cancellationToken);
+    }
+}
+
 public record RejectApprovalCommand(Guid ApprovalId, string? Reason = null, Guid? DecidedByUserId = null) : IRequest<ApprovalDecisionResultDto>;
 
 public class RejectApprovalCommandHandler(ITradeApprovalService approvalService) : IRequestHandler<RejectApprovalCommand, ApprovalDecisionResultDto>
