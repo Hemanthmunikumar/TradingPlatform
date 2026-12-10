@@ -117,14 +117,15 @@ public class IndiaDayTraderService(
                     }
                 }
 
-                // Enrich with Kite NFO live OI / Option LTP when NSE direct chain is blocked
+                // Enrich with Upstox / Kite NFO live OI / Option LTP when NSE direct chain is blocked
                 for (int i = 0; i < signalsList.Count; i++)
                 {
                     var sig = signalsList[i];
                     if (!string.Equals(sig.OiSource, "nse-live", StringComparison.OrdinalIgnoreCase))
                     {
                         var oc = await GetOptionChainGreeksAsync(sig.Symbol, sig.SpotPrice, ct);
-                        if (string.Equals(oc.Source, "kite-live", StringComparison.OrdinalIgnoreCase))
+                        if (string.Equals(oc.Source, "upstox-live", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(oc.Source, "kite-live", StringComparison.OrdinalIgnoreCase))
                         {
                             var optLtp = oc.OptionLtp ?? sig.OptionLtp;
                             signalsList[i] = sig with
@@ -280,7 +281,8 @@ public class IndiaDayTraderService(
             if (!string.Equals(hit.OiSource, "nse-live", StringComparison.OrdinalIgnoreCase))
             {
                 var oc = await GetOptionChainGreeksAsync(hit.Symbol, hit.Price, ct);
-                if (string.Equals(oc.Source, "kite-live", StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(oc.Source, "upstox-live", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(oc.Source, "kite-live", StringComparison.OrdinalIgnoreCase))
                 {
                     var optLtp = oc.OptionLtp ?? hit.OptionLtp ?? 0m;
                     hits[i] = hit with
@@ -697,8 +699,9 @@ public class IndiaDayTraderService(
 
                 if (!string.Equals(dto.Source, "nse-live", StringComparison.OrdinalIgnoreCase))
                 {
-                    var kiteDto = await TryFetchKiteOptionChainAsync(cleanSymbol, dto.SpotPrice > 0 ? dto.SpotPrice : spotPrice, dto, ct);
-                    if (kiteDto != null) dto = kiteDto;
+                    var liveDto = await TryFetchUpstoxOptionChainAsync(cleanSymbol, dto.SpotPrice > 0 ? dto.SpotPrice : spotPrice, dto, ct)
+                                  ?? await TryFetchKiteOptionChainAsync(cleanSymbol, dto.SpotPrice > 0 ? dto.SpotPrice : spotPrice, dto, ct);
+                    if (liveDto != null) dto = liveDto;
                 }
 
                 memoryCache.Set(cacheKey, dto, TimeSpan.FromMinutes(2));
@@ -711,7 +714,9 @@ public class IndiaDayTraderService(
         }
 
         var fallback = new OptionChainGreeksDto(cleanSymbol, spotPrice, spotPrice, null, null, null, null, 25m, 0.5m, 0m, 0m, false, "unavailable", DateTime.UtcNow);
-        return await TryFetchKiteOptionChainAsync(cleanSymbol, spotPrice, fallback, ct) ?? fallback;
+        return await TryFetchUpstoxOptionChainAsync(cleanSymbol, spotPrice, fallback, ct)
+               ?? await TryFetchKiteOptionChainAsync(cleanSymbol, spotPrice, fallback, ct)
+               ?? fallback;
     }
 
     public async Task<IReadOnlyDictionary<string, LiveMarketQuoteDto>> GetLiveQuotesAsync(
@@ -835,6 +840,226 @@ public class IndiaDayTraderService(
         var stderr = await stderrTask;
 
         return (process.ExitCode, stdout, stderr);
+    }
+
+    private sealed record UpstoxUnderlyingOptionMeta(string UnderlyingKey, List<DateOnly> Expiries);
+
+    private async Task<OptionChainGreeksDto?> TryFetchUpstoxOptionChainAsync(
+        string symbol,
+        decimal spotPrice,
+        OptionChainGreeksDto baseDto,
+        CancellationToken ct)
+    {
+        if (scopeFactory == null || httpClientFactory == null)
+            return null;
+
+        try
+        {
+            using var scope = scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
+            var encryption = scope.ServiceProvider.GetRequiredService<ICredentialEncryptionService>();
+
+            var conn = await db.BrokerConnections
+                .AsNoTracking()
+                .Include(b => b.BrokerProvider)
+                .Where(b => b.IsActive && b.IsAuthenticated && b.BrokerProvider.Code == BrokerCode.Upstox && !string.IsNullOrWhiteSpace(b.EncryptedAccessToken))
+                .FirstOrDefaultAsync(ct);
+
+            if (conn == null || (conn.TokenExpiresAtUtc.HasValue && conn.TokenExpiresAtUtc.Value <= DateTime.UtcNow))
+                return null;
+
+            var accessToken = encryption.Decrypt(conn.EncryptedAccessToken!);
+            var client = httpClientFactory.CreateClient();
+
+            var metaMap = await GetUpstoxOptionMetaAsync(client, ct);
+            if (!metaMap.TryGetValue(symbol, out var meta) || meta.Expiries.Count == 0)
+                return null;
+
+            var istNow = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, TimeZoneInfo.FindSystemTimeZoneById(
+                OperatingSystem.IsWindows() ? "India Standard Time" : "Asia/Kolkata"));
+            var todayIst = DateOnly.FromDateTime(istNow);
+            var nearestExpiry = meta.Expiries.Where(d => d >= todayIst).OrderBy(d => d).FirstOrDefault();
+            if (nearestExpiry == default) return null;
+
+            var url = $"https://api.upstox.com/v2/option/chain?instrument_key={Uri.EscapeDataString(meta.UnderlyingKey)}&expiry_date={nearestExpiry:yyyy-MM-dd}";
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.TryAddWithoutValidation("Accept", "application/json");
+            req.Headers.TryAddWithoutValidation("Authorization", $"Bearer {accessToken}");
+
+            using var resp = await client.SendAsync(req, ct);
+            if (!resp.IsSuccessStatusCode)
+            {
+                var err = await resp.Content.ReadAsStringAsync(ct);
+                logger.LogWarning("Upstox option/chain failed for {Symbol} ({Status}): {Body}", symbol, resp.StatusCode, err);
+                return null;
+            }
+
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+            if (!doc.RootElement.TryGetProperty("data", out var dataArr) || dataArr.ValueKind != JsonValueKind.Array || dataArr.GetArrayLength() == 0)
+                return null;
+
+            long totalCeOi = 0, totalPeOi = 0, totalCeChg = 0, totalPeChg = 0;
+            long bestCeOi = -1, bestCeChg = 0, bestPeOi = -1;
+            decimal? callWall = null, putWall = null;
+            decimal liveSpot = spotPrice;
+            decimal? chainPcr = null;
+            var strikeRows = new List<(decimal Strike, JsonElement Row)>();
+
+            foreach (var row in dataArr.EnumerateArray())
+            {
+                var strike = row.TryGetProperty("strike_price", out var stEl) && stEl.TryGetDecimal(out var stVal) ? stVal : 0m;
+                if (strike <= 0) continue;
+                if (liveSpot <= 0 && row.TryGetProperty("underlying_spot_price", out var spEl) && spEl.TryGetDecimal(out var spVal))
+                    liveSpot = spVal;
+                if (!chainPcr.HasValue && row.TryGetProperty("pcr", out var pcrEl) && pcrEl.TryGetDecimal(out var pcrVal) && pcrVal > 0 && pcrVal < 20)
+                    chainPcr = Math.Round(pcrVal, 2);
+
+                strikeRows.Add((strike, row));
+
+                if (row.TryGetProperty("call_options", out var ceObj) && ceObj.TryGetProperty("market_data", out var ceMd))
+                {
+                    var oi = ceMd.TryGetProperty("oi", out var oiEl) && oiEl.TryGetInt64(out var oiVal) ? oiVal : 0L;
+                    var prevOi = ceMd.TryGetProperty("prev_oi", out var poEl) && poEl.TryGetInt64(out var poVal) ? poVal : oi;
+                    var chg = oi - prevOi;
+                    totalCeOi += oi;
+                    totalCeChg += chg;
+                    if (strike >= liveSpot && oi > bestCeOi)
+                    {
+                        bestCeOi = oi;
+                        bestCeChg = chg;
+                        callWall = strike;
+                    }
+                }
+
+                if (row.TryGetProperty("put_options", out var peObj) && peObj.TryGetProperty("market_data", out var peMd))
+                {
+                    var oi = peMd.TryGetProperty("oi", out var oiEl) && oiEl.TryGetInt64(out var oiVal) ? oiVal : 0L;
+                    var prevOi = peMd.TryGetProperty("prev_oi", out var poEl) && poEl.TryGetInt64(out var poVal) ? poVal : oi;
+                    totalPeOi += oi;
+                    totalPeChg += (oi - prevOi);
+                    if (strike <= liveSpot && oi > bestPeOi)
+                    {
+                        bestPeOi = oi;
+                        putWall = strike;
+                    }
+                }
+            }
+
+            if (totalCeOi <= 0 && totalPeOi <= 0)
+                return null;
+
+            var atmRow = strikeRows.MinBy(r => Math.Abs(r.Strike - liveSpot));
+            decimal atmStrike = atmRow.Strike > 0 ? atmRow.Strike : baseDto.AtmStrike;
+            long atmCeOi = 0, atmCeVol = 0;
+            decimal? atmCeLtp = null, atmCeSpreadPct = null;
+            decimal ivPct = baseDto.IvPercent, delta = baseDto.Delta, theta = baseDto.ThetaPerDay, vega = baseDto.Vega;
+
+            if (atmRow.Strike > 0 && atmRow.Row.TryGetProperty("call_options", out var atmCe))
+            {
+                if (atmCe.TryGetProperty("market_data", out var md))
+                {
+                    atmCeOi = md.TryGetProperty("oi", out var oEl) && oEl.TryGetInt64(out var oVal) ? oVal : 0L;
+                    atmCeVol = md.TryGetProperty("volume", out var vEl) && vEl.TryGetInt64(out var vVal) ? vVal : 0L;
+                    atmCeLtp = md.TryGetProperty("ltp", out var lEl) && lEl.TryGetDecimal(out var lVal) ? lVal : null;
+                    var bid = md.TryGetProperty("bid_price", out var bEl) && bEl.TryGetDecimal(out var bVal) ? bVal : 0m;
+                    var ask = md.TryGetProperty("ask_price", out var aEl) && aEl.TryGetDecimal(out var aVal) ? aVal : 0m;
+                    if (ask > 0 && bid > 0 && ask >= bid)
+                        atmCeSpreadPct = Math.Round(((ask - bid) / ask) * 100m, 2);
+                }
+                if (atmCe.TryGetProperty("option_greeks", out var gr))
+                {
+                    if (gr.TryGetProperty("iv", out var ivEl) && ivEl.TryGetDecimal(out var ivVal) && ivVal > 0) ivPct = Math.Round(ivVal, 2);
+                    if (gr.TryGetProperty("delta", out var dEl) && dEl.TryGetDecimal(out var dVal) && dVal > 0) delta = Math.Round(dVal, 3);
+                    if (gr.TryGetProperty("theta", out var tEl) && tEl.TryGetDecimal(out var tVal)) theta = Math.Round(tVal, 2);
+                    if (gr.TryGetProperty("vega", out var vgEl) && vgEl.TryGetDecimal(out var vgVal)) vega = Math.Round(vgVal, 2);
+                }
+            }
+
+            decimal? pcr = totalCeOi > 0 ? Math.Round((decimal)totalPeOi / totalCeOi, 2) : chainPcr;
+            decimal? chgOiPcr = totalCeChg > 0 ? Math.Round((decimal)totalPeChg / totalCeChg, 2) : null;
+            var bullishOi = (totalPeChg > 0 && totalCeChg <= 0) || (totalPeChg > 0 && totalCeChg > 0 && totalPeChg >= totalCeChg);
+            var hasWall = callWall.HasValue && liveSpot > 0 && ((callWall.Value - liveSpot) / liveSpot) <= 0.006m && bestCeOi > bestPeOi * 1.8m && bestCeChg >= 0;
+            var optionLiquid = atmCeOi >= 500 && atmCeVol >= 50 && (!atmCeSpreadPct.HasValue || atmCeSpreadPct.Value <= 2.5m);
+
+            return baseDto with
+            {
+                SpotPrice = liveSpot,
+                AtmStrike = atmStrike,
+                Pcr = pcr ?? baseDto.Pcr,
+                CallOiWall = callWall ?? baseDto.CallOiWall,
+                PutOiWall = putWall ?? baseDto.PutOiWall,
+                IvPercent = ivPct,
+                Delta = delta,
+                ThetaPerDay = theta,
+                Vega = vega,
+                HasResistanceWall = hasWall,
+                Source = "upstox-live",
+                Timestamp = DateTime.UtcNow,
+                TotalCeChgOi = totalCeChg,
+                TotalPeChgOi = totalPeChg,
+                ChgOiPcr = chgOiPcr,
+                AtmCeOi = atmCeOi,
+                AtmCeSpreadPct = atmCeSpreadPct,
+                OptionLtp = atmCeLtp is > 0 ? atmCeLtp : baseDto.OptionLtp,
+                BullishOiConfirmed = bullishOi,
+                OptionLiquid = optionLiquid
+            };
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Upstox Option Chain fetch failed for {Symbol}", symbol);
+            return null;
+        }
+    }
+
+    private async Task<Dictionary<string, UpstoxUnderlyingOptionMeta>> GetUpstoxOptionMetaAsync(HttpClient client, CancellationToken ct)
+    {
+        var istZone = TimeZoneInfo.FindSystemTimeZoneById(OperatingSystem.IsWindows() ? "India Standard Time" : "Asia/Kolkata");
+        var istNow = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, istZone);
+        var cacheKey = $"upstox:nse:meta:{istNow:yyyyMMdd}";
+        if (memoryCache.TryGetValue(cacheKey, out Dictionary<string, UpstoxUnderlyingOptionMeta>? cached) && cached != null)
+            return cached;
+
+        var map = new Dictionary<string, (string? Key, HashSet<DateOnly> Expiries)>(StringComparer.OrdinalIgnoreCase);
+        using var resp = await client.GetAsync("https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz", ct);
+        if (!resp.IsSuccessStatusCode)
+            return new Dictionary<string, UpstoxUnderlyingOptionMeta>();
+
+        await using var rawStream = await resp.Content.ReadAsStreamAsync(ct);
+        await using var gz = new System.IO.Compression.GZipStream(rawStream, System.IO.Compression.CompressionMode.Decompress);
+        using var doc = await JsonDocument.ParseAsync(gz, cancellationToken: ct);
+        if (doc.RootElement.ValueKind != JsonValueKind.Array)
+            return new Dictionary<string, UpstoxUnderlyingOptionMeta>();
+
+        foreach (var item in doc.RootElement.EnumerateArray())
+        {
+            var seg = item.TryGetProperty("segment", out var sEl) ? sEl.GetString() : null;
+            if (seg != "NSE_FO") continue;
+            var instType = item.TryGetProperty("instrument_type", out var itEl) ? itEl.GetString() : null;
+            if (instType != "CE" && instType != "PE") continue;
+
+            var assetSym = item.TryGetProperty("asset_symbol", out var asEl) ? asEl.GetString() : null;
+            var uKey = item.TryGetProperty("underlying_key", out var ukEl) ? ukEl.GetString() : null;
+            if (string.IsNullOrWhiteSpace(assetSym) || string.IsNullOrWhiteSpace(uKey)) continue;
+            if (!item.TryGetProperty("expiry", out var expEl) || !expEl.TryGetInt64(out var expMs)) continue;
+
+            var expIst = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTimeOffset.FromUnixTimeMilliseconds(expMs).UtcDateTime, istZone));
+            if (!map.TryGetValue(assetSym, out var entry))
+                entry = (uKey, []);
+            entry.Expiries.Add(expIst);
+            map[assetSym] = entry;
+        }
+
+        var result = map
+            .Where(kv => !string.IsNullOrWhiteSpace(kv.Value.Key))
+            .ToDictionary(
+                kv => kv.Key,
+                kv => new UpstoxUnderlyingOptionMeta(kv.Value.Key!, kv.Value.Expiries.OrderBy(d => d).ToList()),
+                StringComparer.OrdinalIgnoreCase);
+
+        if (result.Count > 0)
+            memoryCache.Set(cacheKey, result, TimeSpan.FromHours(12));
+        return result;
     }
 
     private sealed record KiteNfoOptionContract(string TradingSymbol, string Underlying, DateOnly Expiry, decimal Strike, string InstrumentType);

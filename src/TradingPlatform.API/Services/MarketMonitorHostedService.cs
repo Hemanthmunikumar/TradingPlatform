@@ -511,9 +511,10 @@ public class MarketMonitorHostedService(
     private static string FormatOiChgTag(OptionChainGreeksDto oc)
     {
         var isLive = string.Equals(oc.Source, "nse-live", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(oc.Source, "upstox-live", StringComparison.OrdinalIgnoreCase)
             || string.Equals(oc.Source, "kite-live", StringComparison.OrdinalIgnoreCase);
         if (!isLive)
-            return " | OI Chg: Live feed pending (Re-auth Zerodha)";
+            return " | OI Chg: Live feed pending (Auth Upstox/Zerodha)";
 
         var ceL = oc.TotalCeChgOi / 100000m;
         var peL = oc.TotalPeChgOi / 100000m;
@@ -562,6 +563,7 @@ public class MarketMonitorHostedService(
         var timeOk = time < new TimeOnly(14, 30);
         var ivOk = oc.IvPercent <= 40m;
         var isLiveOi = string.Equals(oc.Source, "nse-live", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(oc.Source, "upstox-live", StringComparison.OrdinalIgnoreCase)
             || string.Equals(oc.Source, "kite-live", StringComparison.OrdinalIgnoreCase);
         var oiOk = oc.BullishOiConfirmed || !isLiveOi;
         var spreadOk = oc.OptionLiquid || !isLiveOi;
