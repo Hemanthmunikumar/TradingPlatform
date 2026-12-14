@@ -962,6 +962,83 @@ public class IndiaDayTraderService(
         return 1;
     }
 
+    public async Task<IReadOnlyDictionary<string, decimal>> GetUpstoxLtpsAsync(
+        IEnumerable<string> symbols,
+        CancellationToken ct = default)
+    {
+        var result = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+        var cleanList = symbols
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Select(SanitizeSymbol)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(50)
+            .ToList();
+
+        if (cleanList.Count == 0 || scopeFactory == null || httpClientFactory == null)
+            return result;
+
+        try
+        {
+            using var scope = scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
+            var encryption = scope.ServiceProvider.GetRequiredService<ICredentialEncryptionService>();
+
+            var conn = await db.BrokerConnections
+                .AsNoTracking()
+                .Include(b => b.BrokerProvider)
+                .Where(b => b.IsActive && b.IsAuthenticated && b.BrokerProvider.Code == BrokerCode.Upstox && !string.IsNullOrWhiteSpace(b.EncryptedAccessToken))
+                .FirstOrDefaultAsync(ct);
+
+            if (conn == null || (conn.TokenExpiresAtUtc.HasValue && conn.TokenExpiresAtUtc.Value <= DateTime.UtcNow))
+                return result;
+
+            var accessToken = encryption.Decrypt(conn.EncryptedAccessToken!);
+            if (string.IsNullOrWhiteSpace(accessToken))
+                return result;
+
+            var client = httpClientFactory.CreateClient();
+            var metaMap = await GetUpstoxOptionMetaAsync(client, ct);
+            var keyToSymbol = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var sym in cleanList)
+            {
+                if (metaMap.TryGetValue(sym, out var meta) && !string.IsNullOrWhiteSpace(meta.UnderlyingKey))
+                    keyToSymbol[meta.UnderlyingKey] = sym;
+            }
+            if (keyToSymbol.Count == 0)
+                return result;
+
+            var joinedKeys = string.Join(",", keyToSymbol.Keys);
+            var url = $"https://api.upstox.com/v2/market-quote/ltp?instrument_key={Uri.EscapeDataString(joinedKeys)}";
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.TryAddWithoutValidation("Accept", "application/json");
+            req.Headers.TryAddWithoutValidation("Authorization", $"Bearer {accessToken}");
+
+            using var resp = await client.SendAsync(req, ct);
+            if (!resp.IsSuccessStatusCode)
+                return result;
+
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+            if (!doc.RootElement.TryGetProperty("data", out var dataObj) || dataObj.ValueKind != JsonValueKind.Object)
+                return result;
+
+            foreach (var prop in dataObj.EnumerateObject())
+            {
+                var qEl = prop.Value;
+                var instToken = qEl.TryGetProperty("instrument_token", out var itEl) ? itEl.GetString() : null;
+                if (string.IsNullOrWhiteSpace(instToken) || !keyToSymbol.TryGetValue(instToken, out var sym))
+                    continue;
+                if (qEl.TryGetProperty("last_price", out var lpEl) && lpEl.TryGetDecimal(out var lpVal) && lpVal > 0)
+                    result[sym] = lpVal;
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex, "GetUpstoxLtpsAsync failed");
+        }
+
+        return result;
+    }
+
     private async Task<OptionChainGreeksDto?> TryFetchUpstoxOptionChainAsync(
         string symbol,
         decimal spotPrice,

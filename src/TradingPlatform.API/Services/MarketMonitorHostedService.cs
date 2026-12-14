@@ -20,11 +20,27 @@ public class MarketMonitorHostedService(
         OperatingSystem.IsWindows() ? "India Standard Time" : "Asia/Kolkata");
 
     private readonly HashSet<string> _alertedToday = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, HotWatchItem> _hotWatchlist = new(StringComparer.OrdinalIgnoreCase);
     private DateOnly _lastAlertDate = DateOnly.MinValue;
+
+    private sealed record HotWatchItem(
+        string Symbol,
+        string Name,
+        string StrategyTag,
+        decimal TriggerPrice,
+        decimal MaxChasePrice,
+        decimal ReferenceEma21,
+        decimal GainPercent,
+        string? OptionSymbol,
+        string? SuggestedAtmOption,
+        decimal OptionLtp,
+        decimal OptionSl,
+        decimal OptionTgt,
+        DateTime ExpiresAtUtc);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        logger.LogInformation("MarketMonitorHostedService started (NSE 09:00-15:25 IST scanner, 5m candle-close +5s aligned)");
+        logger.LogInformation("MarketMonitorHostedService started (Tier 1: 5m candle-close +5s, Tier 2: 2.5s Upstox Hot Watchlist)");
 
         try
         {
@@ -39,13 +55,14 @@ public class MarketMonitorHostedService(
             try
             {
                 var delay = GetDelayToNextScan(DateTime.UtcNow);
-                await Task.Delay(delay, stoppingToken);
+                await PollHotWatchlistUntilNextScanAsync(delay, stoppingToken);
 
                 var istNow = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, IstZone);
                 var today = DateOnly.FromDateTime(istNow);
                 if (today != _lastAlertDate)
                 {
                     _alertedToday.Clear();
+                    _hotWatchlist.Clear();
                     _lastAlertDate = today;
 
                     // Daily 10-day purge of resolved PendingTradeApprovals (safe FK unlink on TradingOrders first)
@@ -239,16 +256,37 @@ public class MarketMonitorHostedService(
                 var allowMock = activeAccount.TradingMode != TradingMode.Live;
                 var scan = await scanner.ScanPreMarket21EmaAsync(1.0m, 2.5m, minVol, null, stoppingToken, minPrice, foOnly, allowMock);
 
-                // Stage A: READY_AT_21EMA (watch/alert only — NO order request)
+                // Stage A: READY_AT_21EMA (watch/alert only + enroll into 2.5s Tier-2 Hot Watchlist)
                 foreach (var ready in scan.Signals.Where(s => s.Status == "READY_AT_21EMA"))
                 {
+                    var activeKey = $"{today:yyyyMMdd}:EMA21:{ready.Symbol}";
+                    if (!_alertedToday.Contains(activeKey))
+                    {
+                        var buffer = Math.Max(0.15m, Math.Round(ready.SpotPrice * 0.0008m, 2));
+                        var trigger = Math.Round(Math.Max(ready.SpotPrice, ready.Ema21) + buffer, 2);
+                        _hotWatchlist[ready.Symbol] = new HotWatchItem(
+                            Symbol: ready.Symbol,
+                            Name: ready.Name,
+                            StrategyTag: "EMA21",
+                            TriggerPrice: trigger,
+                            MaxChasePrice: Math.Round(trigger * 1.0065m, 2),
+                            ReferenceEma21: ready.Ema21,
+                            GainPercent: ready.GainPercent,
+                            OptionSymbol: ready.OptionSymbol,
+                            SuggestedAtmOption: ready.SuggestedAtmOption,
+                            OptionLtp: ready.OptionLtp,
+                            OptionSl: ready.OptionStopLoss,
+                            OptionTgt: ready.OptionTarget,
+                            ExpiresAtUtc: DateTime.UtcNow.AddMinutes(25));
+                    }
+
                     var readyKey = $"GRP:{today:yyyyMMdd}:EMA21_READY:{ready.Symbol}";
                     if (tgBroadcast != null && _alertedToday.Add(readyKey))
                     {
                         await tgBroadcast.SendToGroupAsync(
-                            $"👀 <b>READY AT 21-EMA (Watch Only — No Order Yet)</b>\n" +
+                            $"👀 <b>READY AT 21-EMA (2.5s Hot Watch Active — No Order Yet)</b>\n" +
                             $"<b>{ready.Symbol}</b> @ ₹{ready.SpotPrice:F2} (21-EMA: ₹{ready.Ema21:F2}, +{ready.GainPercent}%)\n" +
-                            $"Waiting for bullish bounce confirmation above 21-EMA.\n" +
+                            $"Watching every 2.5s for bounce trigger above ₹{Math.Round(Math.Max(ready.SpotPrice, ready.Ema21) + Math.Max(0.15m, Math.Round(ready.SpotPrice * 0.0008m, 2)), 2):F2}.\n" +
                             $"ATM Option: {ready.SuggestedAtmOption} (Est. LTP ₹{ready.OptionLtp:F2})",
                             stoppingToken);
                     }
@@ -526,6 +564,154 @@ public class MarketMonitorHostedService(
             catch (Exception ex)
             {
                 logger.LogError(ex, "Error inside MarketMonitorHostedService");
+            }
+        }
+    }
+
+    private async Task PollHotWatchlistUntilNextScanAsync(TimeSpan totalWait, CancellationToken stoppingToken)
+    {
+        var deadlineUtc = DateTime.UtcNow.Add(totalWait);
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            var remaining = deadlineUtc - DateTime.UtcNow;
+            if (remaining <= TimeSpan.Zero)
+                break;
+
+            var sleep = remaining < TimeSpan.FromMilliseconds(2500) ? remaining : TimeSpan.FromMilliseconds(2500);
+            await Task.Delay(sleep, stoppingToken);
+
+            var istNow = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, IstZone);
+            var time = TimeOnly.FromDateTime(istNow);
+            if (istNow.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday
+                || time < new TimeOnly(9, 15)
+                || time > new TimeOnly(15, 20)
+                || _hotWatchlist.Count == 0)
+            {
+                continue;
+            }
+
+            // Purge expired watch items
+            var nowUtc = DateTime.UtcNow;
+            foreach (var expKey in _hotWatchlist.Where(kv => kv.Value.ExpiresAtUtc <= nowUtc).Select(kv => kv.Key).ToList())
+                _hotWatchlist.Remove(expKey);
+
+            if (_hotWatchlist.Count == 0)
+                continue;
+
+            try
+            {
+                using var scope = serviceProvider.CreateScope();
+                var scanner = scope.ServiceProvider.GetRequiredService<IIndiaDayTraderService>();
+                var ltps = await scanner.GetUpstoxLtpsAsync(_hotWatchlist.Keys, stoppingToken);
+                if (ltps.Count == 0)
+                    continue;
+
+                var triggered = new List<(HotWatchItem Item, decimal Ltp)>();
+                foreach (var (sym, ltp) in ltps)
+                {
+                    if (!_hotWatchlist.TryGetValue(sym, out var item))
+                        continue;
+                    if (ltp >= item.TriggerPrice && ltp <= item.MaxChasePrice)
+                        triggered.Add((item, ltp));
+                    else if (ltp > item.MaxChasePrice)
+                        _hotWatchlist.Remove(sym); // already ran too far, drop chase
+                }
+
+                if (triggered.Count == 0)
+                    continue;
+
+                var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
+                var approvals = scope.ServiceProvider.GetRequiredService<ITradeApprovalService>();
+                var tgBroadcast = scope.ServiceProvider.GetService<TradingPlatform.Application.Interfaces.Notifications.ITelegramAlertService>();
+
+                var activeAccount = await db.TradingAccounts
+                    .Include(a => a.Configuration)
+                    .Include(a => a.BrokerConnection)
+                    .Where(a => a.IsActive && a.BrokerConnection.IsActive)
+                    .OrderByDescending(a => a.TradingMode == TradingMode.Live)
+                    .FirstOrDefaultAsync(stoppingToken);
+
+                if (activeAccount == null || activeAccount.Configuration?.KillSwitchActive == true)
+                    continue;
+
+                var today = DateOnly.FromDateTime(istNow);
+                var monitorTodayStartUtc = TimeZoneInfo.ConvertTimeToUtc(istNow.Date, IstZone);
+                var duration = activeAccount.Configuration?.ApprovalDurationSeconds > 0
+                    ? activeAccount.Configuration.ApprovalDurationSeconds
+                    : 60;
+                var slPct = activeAccount.Configuration?.IntradayStopLossPercent > 0
+                    ? activeAccount.Configuration.IntradayStopLossPercent
+                    : 1.5m;
+                var tgtPct = activeAccount.Configuration?.IntradayTargetPercent > 0
+                    ? activeAccount.Configuration.IntradayTargetPercent
+                    : 3.0m;
+
+                foreach (var (item, ltp) in triggered)
+                {
+                    _hotWatchlist.Remove(item.Symbol);
+                    var key = $"{today:yyyyMMdd}:{item.StrategyTag}:{item.Symbol}";
+                    if (_alertedToday.Contains(key))
+                        continue;
+
+                    var oc = await scanner.GetOptionChainGreeksAsync(item.Symbol, ltp, stoppingToken);
+                    if (oc.HasResistanceWall)
+                    {
+                        _alertedToday.Add(key);
+                        logger.LogWarning("HotWatch skipped {Symbol}: heavy Call OI wall at ₹{Wall}", item.Symbol, oc.CallOiWall);
+                        continue;
+                    }
+                    if (string.Equals(oc.Source, "upstox-live", StringComparison.OrdinalIgnoreCase) && !oc.BullishOiConfirmed)
+                    {
+                        logger.LogInformation("HotWatch deferred {Symbol}: bearish live Option Chain OI", item.Symbol);
+                        continue;
+                    }
+
+                    _alertedToday.Add(key);
+                    var slPrice = Math.Round(ltp * (1m - (slPct / 100m)), 2);
+                    var rawTgt = Math.Round(ltp * (1m + (tgtPct / 100m)), 2);
+                    var tgtPrice = oc.CallOiWall.HasValue && oc.CallOiWall.Value > ltp
+                        ? Math.Min(rawTgt, oc.CallOiWall.Value)
+                        : rawTgt;
+
+                    var pick = SelectBestInstrument(
+                        activeAccount.Configuration?.IntradayInstrumentMode ?? "Auto",
+                        time, activeAccount.Configuration?.IntradayMaxOrderValue ?? 40000m,
+                        item.Symbol, ltp, slPrice, tgtPrice,
+                        item.OptionSymbol, oc.OptionLtp ?? item.OptionLtp, item.OptionSl, item.OptionTgt, oc);
+
+                    var oiTag = FormatOiChgTag(oc);
+                    var wallTag = oc.CallOiWall.HasValue ? $" | Wall: ₹{oc.CallOiWall.Value:N0}" : "";
+                    var (created, skipNote) = await TryCreateStrategyApprovalAsync(
+                        db, approvals, scanner, activeAccount, monitorTodayStartUtc,
+                        strategyTag: item.StrategyTag,
+                        enabled: activeAccount.Configuration?.EnableEma21AutoOrders ?? true,
+                        maxPerDay: activeAccount.Configuration?.Ema21MaxOrdersPerDay ?? 3,
+                        underlyingSymbol: item.Symbol,
+                        symbol: pick.TargetSymbol,
+                        exchange: pick.Exchange,
+                        companyName: item.Name,
+                        entryPrice: pick.Entry,
+                        stopLoss: pick.Sl,
+                        target: pick.Tgt,
+                        reason: $"[{pick.Label} • Instant 2.5s Bounce] {pick.TargetSymbol} @ ₹{pick.Entry:F2} (Spot: {item.Symbol} ₹{ltp:F2}, crossed ₹{item.TriggerPrice:F2}). {pick.Why}{oiTag}{wallTag}",
+                        durationSeconds: duration,
+                        ct: stoppingToken);
+
+                    if (tgBroadcast != null && _alertedToday.Add($"GRP:{key}"))
+                    {
+                        await tgBroadcast.SendToGroupAsync(
+                            $"⚡ <b>StrikeSutra Instant Trigger [{pick.Label} • {item.StrategyTag}]</b>\n" +
+                            $"<b>{pick.TargetSymbol}</b> @ ₹{pick.Entry:F2} (Spot: {item.Symbol} ₹{ltp:F2}, crossed ₹{item.TriggerPrice:F2})\n" +
+                            $"Ref SL: ₹{pick.Sl:F2} | Ref Target: ₹{pick.Tgt:F2}{oiTag}{wallTag}\n" +
+                            $"<i>{pick.Why}</i>" +
+                            (created ? "" : $"\n<i>{skipNote}</i>"),
+                            stoppingToken);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                logger.LogDebug(ex, "HotWatch 2.5s poll error");
             }
         }
     }

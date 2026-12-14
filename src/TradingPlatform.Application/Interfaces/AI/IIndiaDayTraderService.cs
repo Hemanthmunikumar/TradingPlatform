@@ -266,4 +266,8 @@ public interface IIndiaDayTraderService
     Task<int> GetOptionLotSizeAsync(
         string underlyingSymbol,
         CancellationToken ct = default);
+
+    Task<IReadOnlyDictionary<string, decimal>> GetUpstoxLtpsAsync(
+        IEnumerable<string> symbols,
+        CancellationToken ct = default);
 }
