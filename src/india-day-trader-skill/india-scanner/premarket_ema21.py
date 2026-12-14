@@ -305,17 +305,8 @@ def main():
         if volume < args.min_volume:
             continue
 
-        # Rule 2: Uptrend check
-        is_uptrend, _ = check_uptrend(sym, price)
-        if not is_uptrend:
-            continue
-
-        # Rule 3: News sentiment check (exclude negative news)
-        news_sentiment, news_headline = check_news_sentiment(sym)
-        if news_sentiment == "NEGATIVE":
-            continue
-
         # Rule 6: Intraday 5m 21-EMA + 9-EMA Rotation Zone, 15m HTF Bias, Volume & Two-Stage Bounce Confirmation
+        # (Run fast in-memory 5m math BEFORE extra HTTP calls for Daily uptrend / Google News RSS)
         ohlcv = bars_map.get(sym)
         if not ohlcv:
             raw_closes = fetch_chart_bars(sym, interval="5m", range_str="5d")
@@ -387,6 +378,14 @@ def main():
             status = "READY_AT_21EMA"
         else:
             status = "MONITORING_PULLBACK"
+
+        # Rule 2 & 3: Daily Uptrend & News checks (only for stocks passing fast 5m checks)
+        is_uptrend, _ = check_uptrend(sym, price)
+        if not is_uptrend:
+            continue
+        news_sentiment, news_headline = check_news_sentiment(sym)
+        if news_sentiment == "NEGATIVE":
+            continue
 
         # Rule 5: Best-Value ATM Option Strike (using option_chain Black-Scholes / NSE chain when available)
         atm_label, option_symbol = get_atm_strike(sym, price)

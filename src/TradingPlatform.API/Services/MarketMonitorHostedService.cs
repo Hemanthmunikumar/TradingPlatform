@@ -24,7 +24,7 @@ public class MarketMonitorHostedService(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        logger.LogInformation("MarketMonitorHostedService started (NSE 09:00-15:25 IST scanner, 2m cadence)");
+        logger.LogInformation("MarketMonitorHostedService started (NSE 09:00-15:25 IST scanner, 5m candle-close +5s aligned)");
 
         try
         {
@@ -38,7 +38,8 @@ public class MarketMonitorHostedService(
         {
             try
             {
-                await Task.Delay(TimeSpan.FromMinutes(2), stoppingToken);
+                var delay = GetDelayToNextScan(DateTime.UtcNow);
+                await Task.Delay(delay, stoppingToken);
 
                 var istNow = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, IstZone);
                 var today = DateOnly.FromDateTime(istNow);
@@ -259,6 +260,13 @@ public class MarketMonitorHostedService(
                     var key = $"{today:yyyyMMdd}:EMA21:{sig.Symbol}";
                     if (_alertedToday.Contains(key))
                         continue;
+
+                    // Max chase guard: never buy a 21-EMA bounce that already ran >0.65% above 21-EMA
+                    if (sig.DistanceToEmaPercent > 0.65m)
+                    {
+                        logger.LogInformation("MarketMonitor skipped {Symbol}: extended +{Dist}% above 21-EMA (max 0.65% chase guard)", sig.Symbol, sig.DistanceToEmaPercent);
+                        continue;
+                    }
 
                     var news = await scanner.GetStockNewsAsync(sig.Symbol, 24, stoppingToken);
                     if (news.HasRedFlag)
@@ -518,6 +526,26 @@ public class MarketMonitorHostedService(
                 logger.LogError(ex, "Error inside MarketMonitorHostedService");
             }
         }
+    }
+
+    private static TimeSpan GetDelayToNextScan(DateTime utcNow)
+    {
+        var istNow = TimeZoneInfo.ConvertTimeFromUtc(utcNow, IstZone);
+        var time = TimeOnly.FromDateTime(istNow);
+        if (istNow.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday
+            || time < new TimeOnly(9, 15)
+            || time > new TimeOnly(15, 25))
+        {
+            return TimeSpan.FromMinutes(2);
+        }
+
+        // Align to exact 5-minute candle close + 5 seconds (e.g. 09:20:05, 09:25:05, 09:30:05...)
+        var secondsInto5m = ((istNow.Minute % 5) * 60) + istNow.Second;
+        var targetOffsetSec = 5; // 5 seconds after 5m bar closes so Yahoo/Upstox bar is finalized
+        var waitSec = (300 - secondsInto5m) + targetOffsetSec;
+        if (waitSec > 305) waitSec -= 300;
+        if (waitSec < 10) waitSec += 300;
+        return TimeSpan.FromSeconds(waitSec);
     }
 
     private static string FormatOiChgTag(OptionChainGreeksDto oc)
