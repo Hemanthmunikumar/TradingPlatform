@@ -359,17 +359,25 @@ def main():
         is_pulling_back = (-0.30 <= dist_percent <= 0.35) and (recent_high > price or touched_ema_zone)
 
         # Confirmation bounce: COMPLETED 5m candle only (never trigger on unclosed bar)
-        # Must close bullish above 21-EMA, break prior candle high, have <=40% upper wick, and 1.25x volume
+        # Must close bullish above 21-EMA, break prior close & match/clear prior high, <=40% upper wick,
+        # and show rising volume vs the quiet pullback bars (avoid inflated 09:15/09:20 opening volume).
         bounce_buffer = max(0.20, round(price * 0.0005, 2))
         prev_range = max(prev_bar["high"] - prev_bar["low"], 0.0)
         prev_wick_ok = prev_range <= 0.0 or ((prev_bar["high"] - prev_bar["close"]) <= 0.40 * prev_range)
         bullish_candle = (
             prev_bar["close"] > prev_bar["open"]
             and prev_bar["close"] >= (ema21 + bounce_buffer)
-            and prev_bar["close"] > prev_prev_bar["high"]
+            and prev_bar["close"] > prev_prev_bar["close"]
+            and prev_bar["high"] >= prev_prev_bar["high"]
             and prev_wick_ok
         )
-        volume_bounce = avg_vol <= 0 or prev_bar["volume"] >= (avg_vol * 1.25)
+        pullback_vols = [b["volume"] for b in ohlcv[-5:-2] if b.get("volume", 0) > 0]
+        pullback_avg_vol = (sum(pullback_vols) / len(pullback_vols)) if pullback_vols else avg_vol
+        volume_bounce = (
+            pullback_avg_vol <= 0
+            or prev_bar["volume"] >= (pullback_avg_vol * 1.20)
+            or (avg_vol > 0 and prev_bar["volume"] >= (avg_vol * 1.25))
+        )
         crossed_prev_pullback = price >= (ema21 + bounce_buffer) and (prev_bar["low"] <= ema21 * 1.0035 or touched_ema_zone)
 
         if rotation_zone and htf_15m_ok and vwap_ok and bullish_candle and volume_bounce and crossed_prev_pullback:

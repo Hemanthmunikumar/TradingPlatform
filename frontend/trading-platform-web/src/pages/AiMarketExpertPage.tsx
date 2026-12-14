@@ -19,7 +19,6 @@ import {
   Target, 
   BarChart3, 
   Flame, 
-  Award,
   Building2,
   ArrowUpRight,
   ArrowDownRight,
@@ -27,12 +26,13 @@ import {
   Search,
   AlertCircle
 } from 'lucide-react';
-import { apiClient } from '../api/client';
+import { apiClient, approvalsApi } from '../api/client';
 import type { 
   ApiResponse, 
   PreMarketScanResponse, 
   PreMarket21EmaSignalDto,
   IndiaOrbHitDto,
+  PendingTradeApprovalDto,
   IndiaInsiderDealDto,
   BrokerSyncResponse,
   BrokerHoldingItemDto,
@@ -75,7 +75,8 @@ export const AiMarketExpertPage: React.FC = () => {
   const [brokerSyncData, setBrokerSyncData] = useState<BrokerSyncResponse | null>(null);
   const [premarketData, setPremarketData] = useState<PreMarketScanResponse | null>(null);
   const [orbHits, setOrbHits] = useState<IndiaOrbHitDto[]>([]);
-  const [insiderDeals, setInsiderDeals] = useState<IndiaInsiderDealDto[]>([]);
+  const [insiderDeals] = useState<IndiaInsiderDealDto[]>([]);
+  const [todayApprovals, setTodayApprovals] = useState<PendingTradeApprovalDto[]>([]);
   const [analyses, setAnalyses] = useState<AiAnalysisResultDto[]>([]);
   const [watchlist, setWatchlist] = useState<string[]>([]);
   const [lastScannedAt, setLastScannedAt] = useState<string>(new Date().toISOString());
@@ -240,9 +241,17 @@ export const AiMarketExpertPage: React.FC = () => {
       .then((res) => { if (res.data.success && res.data.data) setOrbHits(res.data.data); })
       .finally(() => setTabLoading((p) => ({ ...p, orb: false })));
 
-    apiClient.get<ApiResponse<IndiaInsiderDealDto[]>>('/ai/skills/insider-deals?limit=15')
-      .then((res) => { if (res.data.success && res.data.data) setInsiderDeals(res.data.data); })
-      .finally(() => setTabLoading((p) => ({ ...p, insiders: false })));
+    // Disabled SEBI Whale Deals API call to save 6-13s per page load
+    setTabLoading((p) => ({ ...p, insiders: false }));
+
+    const todayIst = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    approvalsApi.getHistory(undefined, 1, 50)
+      .then((list) => {
+        setTodayApprovals(
+          (list || []).filter((a) => !!a.createdAtUtc && new Date(a.createdAtUtc).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) === todayIst)
+        );
+      })
+      .catch(() => {});
 
     apiClient.get<ApiResponse<AiAnalysisResultDto[]>>('/ai/overview?opportunitiesOnly=true')
       .then((res) => { if (res.data.success && res.data.data) setAnalyses(res.data.data); })
@@ -804,23 +813,7 @@ export const AiMarketExpertPage: React.FC = () => {
                   </span>
                 </button>
 
-                <button
-                  onClick={() => { setActiveStrategyTab('insiders'); setIsScannersDropdownOpen(false); }}
-                  className={`w-full text-left p-2.5 rounded-xl flex items-center justify-between text-xs transition ${
-                    activeStrategyTab === 'insiders' ? 'bg-purple-500/20 text-purple-300 font-bold border border-purple-500/30' : 'text-slate-300 hover:bg-slate-800/80'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5">
-                    <Award size={16} className="text-purple-400 shrink-0" />
-                    <div>
-                      <p className="font-semibold text-white">SEBI Whale Deals</p>
-                      <p className="text-[10px] text-slate-400">Bulk &amp; Insider Block Trades</p>
-                    </div>
-                  </div>
-                  <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-950 text-purple-400 border border-slate-800">
-                    {insiderDeals.length}
-                  </span>
-                </button>
+                {/* SEBI Whale Deals tab temporarily disabled to reduce /ai-advisor load time */}
 
                 <button
                   onClick={() => { setActiveStrategyTab('holdings'); setIsScannersDropdownOpen(false); }}
@@ -881,20 +874,7 @@ export const AiMarketExpertPage: React.FC = () => {
             </span>
           </button>
 
-          <button
-            onClick={() => setActiveStrategyTab('insiders')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
-              activeStrategyTab === 'insiders'
-                ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40 shadow-sm'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'
-            }`}
-          >
-            <Award size={13} className="text-purple-400" />
-            <span>SEBI Whale Deals</span>
-            <span className="font-mono text-[10px] px-1 rounded bg-slate-950 text-purple-400 border border-slate-800">
-              {insiderDeals.length}
-            </span>
-          </button>
+          {/* SEBI Whale Deals button temporarily disabled */}
 
           <button
             onClick={() => setActiveStrategyTab('holdings')}
@@ -1465,6 +1445,34 @@ export const AiMarketExpertPage: React.FC = () => {
             </p>
           </div>
 
+          {/* Today's Triggered 21-EMA Alerts (persists even after stock leaves live gain window) */}
+          {(() => {
+            const emaToday = todayApprovals.filter((a) =>
+              (a.reason || '').includes('Bounce Confirmed') || (a.reason || '').includes('21-EMA')
+            );
+            if (emaToday.length === 0) return null;
+            return (
+              <div className="p-3 rounded-xl bg-slate-900/90 border border-amber-500/30 space-y-2">
+                <div className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                  <Clock size={13} /> Today&apos;s Triggered 21-EMA Alerts ({emaToday.length})
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                  {emaToday.map((a) => (
+                    <div key={a.id} className="p-2.5 rounded-lg bg-slate-950/80 border border-slate-800 text-[11px] flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-bold text-white truncate">{a.symbol}</div>
+                        <div className="text-slate-400">{formatIstTimestamp(a.createdAtUtc)} • ₹{a.indicativePrice.toFixed(2)}</div>
+                      </div>
+                      <span className={`px-2 py-0.5 rounded-full font-bold text-[10px] shrink-0 ${
+                        a.status === 'Approved' ? 'bg-emerald-500/20 text-emerald-300' : a.status === 'Rejected' ? 'bg-rose-500/20 text-rose-300' : 'bg-slate-800 text-slate-300'
+                      }`}>{a.status}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
+
           {/* Cards Grid */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {(!premarketData || premarketData.signals.length === 0) ? (
@@ -1619,6 +1627,32 @@ export const AiMarketExpertPage: React.FC = () => {
             </span>
             Identifies liquid F&amp;O stocks breaking above the 5-minute opening high with Call OI wall protection, Wilder&apos;s RSI confirmation, Best-Value ATM Option pricing, and CAS 15:12 square-off enforcement.
           </div>
+
+          {/* Today's Triggered 5m ORB Alerts */}
+          {(() => {
+            const orbToday = todayApprovals.filter((a) => (a.reason || '').includes('5m ORB'));
+            if (orbToday.length === 0) return null;
+            return (
+              <div className="p-3 rounded-xl bg-slate-900/90 border border-sky-500/30 space-y-2">
+                <div className="text-xs font-bold text-sky-300 flex items-center gap-1.5">
+                  <Clock size={13} /> Today&apos;s Triggered 5m ORB Alerts ({orbToday.length})
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                  {orbToday.map((a) => (
+                    <div key={a.id} className="p-2.5 rounded-lg bg-slate-950/80 border border-slate-800 text-[11px] flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-bold text-white truncate">{a.symbol}</div>
+                        <div className="text-slate-400">{formatIstTimestamp(a.createdAtUtc)} • ₹{a.indicativePrice.toFixed(2)}</div>
+                      </div>
+                      <span className={`px-2 py-0.5 rounded-full font-bold text-[10px] shrink-0 ${
+                        a.status === 'Approved' ? 'bg-emerald-500/20 text-emerald-300' : a.status === 'Rejected' ? 'bg-rose-500/20 text-rose-300' : 'bg-slate-800 text-slate-300'
+                      }`}>{a.status}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {tabLoading.orb && orbHits.length === 0 ? (

@@ -447,18 +447,18 @@ public class MarketMonitorHostedService(
                     }
                 }
 
-                // AI Strong Buy Background Scan (every 12-min bucket between 09:30 and 14:45 IST)
-                if (time >= new TimeOnly(9, 30) && time <= new TimeOnly(14, 45))
+                // AI Strong Buy Background Scan (every 10-min bucket between 09:25 and 14:45 IST across F&O universe)
+                if (time >= new TimeOnly(9, 25) && time <= new TimeOnly(14, 45))
                 {
-                    var sbSlot = $"{today:yyyyMMdd}:SB_SLOT:{istNow.Hour:D2}{istNow.Minute / 12}";
+                    var sbSlot = $"{today:yyyyMMdd}:SB_SLOT:{istNow.Hour:D2}{istNow.Minute / 10}";
                     if (_alertedToday.Add(sbSlot))
                     {
-                        var sbUniverse = new[] { "RELIANCE", "TCS", "INFY", "HDFCBANK", "ICICIBANK", "SBIN", "LT", "AXISBANK", "BEL", "HAL", "BAJFINANCE", "MARUTI" };
+                        var sbUniverse = LoadFoUniverse(40);
                         var quotes = await scanner.GetLiveQuotesAsync(sbUniverse, stoppingToken);
                         foreach (var kv in quotes)
                         {
                             var q = kv.Value;
-                            if (q.Price < minPrice || q.ChangePercent < 0.8m || q.ChangePercent > 4.5m || q.Volume < minVol)
+                            if (q.Price < minPrice || q.ChangePercent < 1.0m || q.ChangePercent > 4.5m || q.Volume < minVol)
                                 continue;
 
                             var sbKey = $"{today:yyyyMMdd}:STRONG_BUY:{q.Symbol}";
@@ -472,14 +472,16 @@ public class MarketMonitorHostedService(
                                 continue;
                             }
 
-                            var entryCheck = await scanner.CheckEntryConfirmationAsync(q.Symbol, null, 1.25m, stoppingToken);
-                            if (!string.Equals(entryCheck.Status, "triggered", StringComparison.OrdinalIgnoreCase))
-                                continue;
-
                             var oc = await scanner.GetOptionChainGreeksAsync(q.Symbol, q.Price, stoppingToken);
                             if (oc.HasResistanceWall)
                             {
                                 _alertedToday.Add(sbKey);
+                                logger.LogWarning("MarketMonitor STRONG_BUY skipped {Symbol}: heavy Call OI wall at ₹{Wall}", q.Symbol, oc.CallOiWall);
+                                continue;
+                            }
+                            if (string.Equals(oc.Source, "upstox-live", StringComparison.OrdinalIgnoreCase) && !oc.BullishOiConfirmed)
+                            {
+                                logger.LogInformation("MarketMonitor STRONG_BUY skipped {Symbol}: bearish live Option Chain OI", q.Symbol);
                                 continue;
                             }
 
@@ -526,6 +528,28 @@ public class MarketMonitorHostedService(
                 logger.LogError(ex, "Error inside MarketMonitorHostedService");
             }
         }
+    }
+
+    private static string[] LoadFoUniverse(int limit)
+    {
+        var candidates = new[]
+        {
+            Path.Combine(AppContext.BaseDirectory, "src", "india-day-trader-skill", "trader-in", "fo_list.txt"),
+            Path.Combine(Directory.GetCurrentDirectory(), "src", "india-day-trader-skill", "trader-in", "fo_list.txt"),
+            Path.Combine(Directory.GetCurrentDirectory(), "trader-in", "fo_list.txt"),
+        };
+        foreach (var path in candidates)
+        {
+            if (!File.Exists(path)) continue;
+            var syms = File.ReadAllLines(path)
+                .Select(l => l.Trim().ToUpperInvariant())
+                .Where(l => !string.IsNullOrWhiteSpace(l) && !l.StartsWith('#'))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Take(limit)
+                .ToArray();
+            if (syms.Length > 0) return syms;
+        }
+        return ["RELIANCE", "TCS", "INFY", "HDFCBANK", "ICICIBANK", "SBIN", "LT", "AXISBANK", "BEL", "HAL", "BAJFINANCE", "BAJAJFINSV", "MARUTI", "CIPLA", "DIVISLAB", "CDSL", "ANGELONE"];
     }
 
     private static TimeSpan GetDelayToNextScan(DateTime utcNow)
