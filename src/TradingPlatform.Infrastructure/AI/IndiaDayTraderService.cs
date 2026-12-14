@@ -942,7 +942,25 @@ public class IndiaDayTraderService(
         return 0L;
     }
 
-    private sealed record UpstoxUnderlyingOptionMeta(string UnderlyingKey, List<DateOnly> Expiries);
+    private sealed record UpstoxUnderlyingOptionMeta(string UnderlyingKey, List<DateOnly> Expiries, int LotSize = 1);
+
+    public async Task<int> GetOptionLotSizeAsync(string underlyingSymbol, CancellationToken ct = default)
+    {
+        if (httpClientFactory == null || string.IsNullOrWhiteSpace(underlyingSymbol))
+            return 1;
+        try
+        {
+            var client = httpClientFactory.CreateClient();
+            var metaMap = await GetUpstoxOptionMetaAsync(client, ct);
+            if (metaMap.TryGetValue(underlyingSymbol.Trim().ToUpperInvariant(), out var meta) && meta.LotSize > 1)
+                return meta.LotSize;
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex, "GetOptionLotSizeAsync failed for {Symbol}", underlyingSymbol);
+        }
+        return 1;
+    }
 
     private async Task<OptionChainGreeksDto?> TryFetchUpstoxOptionChainAsync(
         string symbol,
@@ -1149,7 +1167,7 @@ public class IndiaDayTraderService(
         if (memoryCache.TryGetValue(cacheKey, out Dictionary<string, UpstoxUnderlyingOptionMeta>? cached) && cached != null)
             return cached;
 
-        var map = new Dictionary<string, (string? Key, HashSet<DateOnly> Expiries)>(StringComparer.OrdinalIgnoreCase);
+        var map = new Dictionary<string, (string? Key, HashSet<DateOnly> Expiries, int LotSize)>(StringComparer.OrdinalIgnoreCase);
         using var metaReq = new HttpRequestMessage(HttpMethod.Get, "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz");
         metaReq.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (compatible; StrikeSutra/1.0)");
         using var resp = await client.SendAsync(metaReq, ct);
@@ -1177,9 +1195,12 @@ public class IndiaDayTraderService(
             if (string.IsNullOrWhiteSpace(assetSym) || string.IsNullOrWhiteSpace(uKey)) continue;
             if (!item.TryGetProperty("expiry", out var expEl) || !expEl.TryGetInt64(out var expMs)) continue;
 
+            var lotSize = (int)Math.Max(1L, GetJsonLong(item, "lot_size"));
             var expIst = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTimeOffset.FromUnixTimeMilliseconds(expMs).UtcDateTime, istZone));
             if (!map.TryGetValue(assetSym, out var entry))
-                entry = (uKey, []);
+                entry = (uKey, [], lotSize);
+            else if (entry.LotSize <= 1 && lotSize > 1)
+                entry = (entry.Key, entry.Expiries, lotSize);
             entry.Expiries.Add(expIst);
             map[assetSym] = entry;
         }
@@ -1188,7 +1209,7 @@ public class IndiaDayTraderService(
             .Where(kv => !string.IsNullOrWhiteSpace(kv.Value.Key))
             .ToDictionary(
                 kv => kv.Key,
-                kv => new UpstoxUnderlyingOptionMeta(kv.Value.Key!, kv.Value.Expiries.OrderBy(d => d).ToList()),
+                kv => new UpstoxUnderlyingOptionMeta(kv.Value.Key!, kv.Value.Expiries.OrderBy(d => d).ToList(), kv.Value.LotSize),
                 StringComparer.OrdinalIgnoreCase);
 
         if (result.Count > 0)

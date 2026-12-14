@@ -322,7 +322,7 @@ public class MarketMonitorHostedService(
                     var oiTag = FormatOiChgTag(oc);
                     var wallTag = oc.CallOiWall.HasValue ? $" | Wall: ₹{oc.CallOiWall.Value:N0}" : "";
                     var (created, skipNote) = await TryCreateStrategyApprovalAsync(
-                        db, approvals, activeAccount, monitorTodayStartUtc,
+                        db, approvals, scanner, activeAccount, monitorTodayStartUtc,
                         strategyTag: "EMA21",
                         enabled: activeAccount.Configuration?.EnableEma21AutoOrders ?? true,
                         maxPerDay: activeAccount.Configuration?.Ema21MaxOrdersPerDay ?? 3,
@@ -415,7 +415,7 @@ public class MarketMonitorHostedService(
                         var wallTag = oc.CallOiWall.HasValue ? $" | Wall: ₹{oc.CallOiWall.Value:N0}" : "";
 
                         var (created, skipNote) = await TryCreateStrategyApprovalAsync(
-                            db, approvals, activeAccount, monitorTodayStartUtc,
+                            db, approvals, scanner, activeAccount, monitorTodayStartUtc,
                             strategyTag: "ORB5M",
                             enabled: activeAccount.Configuration?.EnableOrb5mAutoOrders ?? true,
                             maxPerDay: activeAccount.Configuration?.Orb5mMaxOrdersPerDay ?? 4,
@@ -489,7 +489,7 @@ public class MarketMonitorHostedService(
 
                             var oiTag = FormatOiChgTag(oc);
                             var (created, skipNote) = await TryCreateStrategyApprovalAsync(
-                                db, approvals, activeAccount, monitorTodayStartUtc,
+                                db, approvals, scanner, activeAccount, monitorTodayStartUtc,
                                 strategyTag: "STRONG_BUY",
                                 enabled: activeAccount.Configuration?.EnableStrongBuyAutoOrders ?? true,
                                 maxPerDay: activeAccount.Configuration?.StrongBuyMaxOrdersPerDay ?? 2,
@@ -624,6 +624,7 @@ public class MarketMonitorHostedService(
     private async Task<(bool Created, string? SkipNote)> TryCreateStrategyApprovalAsync(
         TradingDbContext db,
         ITradeApprovalService approvals,
+        IIndiaDayTraderService scanner,
         Domain.Entities.TradingAccount account,
         DateTime todayStartUtc,
         string strategyTag,
@@ -674,6 +675,10 @@ public class MarketMonitorHostedService(
         if (todayCount >= maxPerDay)
             return (false, $"ℹ️ Alert Only — Daily {strategyTag} order limit ({todayCount}/{maxPerDay}) reached.");
 
+        var isOption = string.Equals(exchange, "NFO", StringComparison.OrdinalIgnoreCase);
+        var lotSize = isOption ? await scanner.GetOptionLotSizeAsync(underlyingSymbol, ct) : 1;
+        if (lotSize < 1) lotSize = 1;
+
         var inst = await db.Instruments.FirstOrDefaultAsync(i => i.TradingSymbol == symbol, ct);
         if (inst == null)
         {
@@ -682,14 +687,19 @@ public class MarketMonitorHostedService(
                 TradingSymbol = symbol,
                 Exchange = exchange,
                 CompanyName = companyName,
-                LotSize = 1,
+                LotSize = lotSize,
                 TickSize = 0.05m
             };
             db.Instruments.Add(inst);
             await db.SaveChangesAsync(ct);
         }
+        else if (isOption && lotSize > 1 && inst.LotSize <= 1)
+        {
+            inst.LotSize = lotSize;
+            await db.SaveChangesAsync(ct);
+        }
 
-        // Risk-based dynamic quantity sizing
+        // Risk-based dynamic quantity sizing (whole F&O lot multiples for NFO options)
         var maxOrderVal = account.Configuration?.IntradayMaxOrderValue > 0
             ? account.Configuration.IntradayMaxOrderValue
             : (account.Configuration?.MaxOrderValue > 0 ? account.Configuration.MaxOrderValue : 40000m);
@@ -702,9 +712,22 @@ public class MarketMonitorHostedService(
         var maxRiskAmt = capital * (riskPct / 100m);
         var riskPerShare = Math.Max(0.5m, Math.Abs(entryPrice - stopLoss));
 
-        var qtyByValue = (int)Math.Floor(maxOrderVal / Math.Max(1m, entryPrice));
-        var qtyByRisk = (int)Math.Floor(maxRiskAmt / riskPerShare);
-        var qty = Math.Max(1, Math.Min(qtyByValue, qtyByRisk));
+        int qty;
+        if (isOption && lotSize > 1)
+        {
+            var lotCost = entryPrice * lotSize;
+            var riskPerLot = riskPerShare * lotSize;
+            var lotsByValue = (int)Math.Floor(maxOrderVal / Math.Max(1m, lotCost));
+            var lotsByRisk = (int)Math.Floor(maxRiskAmt / Math.Max(1m, riskPerLot));
+            var lots = Math.Max(1, Math.Min(lotsByValue, lotsByRisk));
+            qty = lots * lotSize;
+        }
+        else
+        {
+            var qtyByValue = (int)Math.Floor(maxOrderVal / Math.Max(1m, entryPrice));
+            var qtyByRisk = (int)Math.Floor(maxRiskAmt / riskPerShare);
+            qty = Math.Max(1, Math.Min(qtyByValue, qtyByRisk));
+        }
 
         await approvals.CreateApprovalAsync(new CreateTradeApprovalRequest(
             TradingAccountId: account.Id,

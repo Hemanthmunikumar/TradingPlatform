@@ -262,4 +262,8 @@ public interface IIndiaDayTraderService
     Task<IReadOnlyDictionary<string, LiveMarketQuoteDto>> GetLiveQuotesAsync(
         IEnumerable<string> symbols,
         CancellationToken ct = default);
+
+    Task<int> GetOptionLotSizeAsync(
+        string underlyingSymbol,
+        CancellationToken ct = default);
 }
