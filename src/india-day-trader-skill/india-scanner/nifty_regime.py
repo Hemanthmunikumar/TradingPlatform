@@ -20,6 +20,40 @@ def compute_ema(values, period=21):
 
 
 def fetch_nifty_regime():
+    # Try Upstox live 5m intraday candles first (when UPSTOX_ACCESS_TOKEN is provided)
+    try:
+        import upstox_data as ud
+        u_bars, u_prev = ud.fetch_5m_bars("NIFTY 50", days_back=4)
+        if u_bars:
+            price = round(u_bars[-1][4], 2)
+            prev_close = round(u_prev, 2) if u_prev > 0 else price
+            closes = [b[4] for b in u_bars]
+            ema21 = round(compute_ema(closes[-40:], 21), 2)
+            chg_pct = round(((price - prev_close) / prev_close) * 100.0, 2) if prev_close > 0 else 0.0
+            ts_iso = u_bars[-1][0].astimezone(timezone.utc).isoformat()
+            if chg_pct <= -0.40 and price < ema21:
+                regime, allow_intraday = "BEARISH", False
+                summary = f"NIFTY 50 is bearish ({chg_pct:+.2f}%, below 5m 21-EMA {ema21}). Intraday longs paused."
+            elif chg_pct >= 0.15 and price >= ema21:
+                regime, allow_intraday = "BULLISH", True
+                summary = f"NIFTY 50 is bullish ({chg_pct:+.2f}%, above 5m 21-EMA {ema21}). Favorable for longs."
+            else:
+                regime, allow_intraday = "NEUTRAL", True
+                summary = f"NIFTY 50 is neutral ({chg_pct:+.2f}%, 5m 21-EMA {ema21}). Selective setups allowed."
+            return {
+                "symbol": "NIFTY 50",
+                "price": price,
+                "prevClose": prev_close,
+                "changePercent": chg_pct,
+                "ema21": ema21,
+                "regime": regime,
+                "allowIntradayLongs": allow_intraday,
+                "summary": summary,
+                "timestamp": ts_iso,
+            }
+    except Exception:
+        pass
+
     url = "https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=5m&range=2d"
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"

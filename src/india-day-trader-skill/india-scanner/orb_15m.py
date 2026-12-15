@@ -49,30 +49,40 @@ def compute_rsi(closes, period=14):
 
 def scan_symbol_orb(args_tuple):
     sym, min_price, min_turnover, range_minutes = args_tuple
-    headers = {"User-Agent": "Mozilla/5.0"}
-    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}.NS?interval=5m&range=5d"
     try:
-        req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=6) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        chart = data.get("chart", {}).get("result", [])
-        if not chart:
-            return None
-        meta = chart[0].get("meta", {})
-        timestamps = chart[0].get("timestamp") or []
-        q = chart[0].get("indicators", {}).get("quote", [{}])[0]
-        opens = q.get("open") or []
-        highs = q.get("high") or []
-        lows = q.get("low") or []
-        closes = q.get("close") or []
-        vols = q.get("volume") or []
-
         bars = []
-        for ts, o, h, l, c, v in zip(timestamps, opens, highs, lows, closes, vols):
-            if None in (o, h, l, c):
-                continue
-            dt_ist = datetime.fromtimestamp(int(ts), tz=IST)
-            bars.append((dt_ist, float(o), float(h), float(l), float(c), int(v or 0)))
+        prev_close = 0.0
+        # Prefer Upstox live 5m intraday candles when UPSTOX_ACCESS_TOKEN is present
+        try:
+            import upstox_data as ud
+            bars, prev_close = ud.fetch_5m_bars(sym, days_back=5)
+        except Exception:
+            bars, prev_close = [], 0.0
+
+        meta = {}
+        if not bars:
+            headers = {"User-Agent": "Mozilla/5.0"}
+            url = f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}.NS?interval=5m&range=5d"
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            chart = data.get("chart", {}).get("result", [])
+            if not chart:
+                return None
+            meta = chart[0].get("meta", {})
+            timestamps = chart[0].get("timestamp") or []
+            q = chart[0].get("indicators", {}).get("quote", [{}])[0]
+            opens = q.get("open") or []
+            highs = q.get("high") or []
+            lows = q.get("low") or []
+            closes = q.get("close") or []
+            vols = q.get("volume") or []
+
+            for ts, o, h, l, c, v in zip(timestamps, opens, highs, lows, closes, vols):
+                if None in (o, h, l, c):
+                    continue
+                dt_ist = datetime.fromtimestamp(int(ts), tz=IST)
+                bars.append((dt_ist, float(o), float(h), float(l), float(c), int(v or 0)))
 
         if len(bars) < 10:
             return None
@@ -98,7 +108,8 @@ def scan_symbol_orb(args_tuple):
         if price * day_vol < min_turnover:
             return None
 
-        prev_close = float(meta.get("chartPreviousClose") or meta.get("previousClose") or day_bars[0][1])
+        if prev_close <= 0:
+            prev_close = float(meta.get("chartPreviousClose") or meta.get("previousClose") or day_bars[0][1])
 
         # Compute intraday VWAP from today's 5m bars
         tpv = sum(((b[2] + b[3] + b[4]) / 3.0) * b[5] for b in day_bars if b[5] > 0)

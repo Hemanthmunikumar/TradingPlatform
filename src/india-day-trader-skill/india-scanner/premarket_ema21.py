@@ -100,7 +100,36 @@ def compute_ema_series(prices: list[float], period: int = 21) -> list[float]:
 
 
 def fetch_single_chart_quote(symbol: str) -> tuple[str, dict | None, list[dict]]:
-    """Fetches quote metadata + 5m OHLCV bars using Yahoo Finance v8 chart API."""
+    """Fetches quote metadata + 5m OHLCV bars via Upstox first, falling back to Yahoo Finance v8."""
+    try:
+        import upstox_data as ud
+        u_bars, u_prev = ud.fetch_5m_bars(symbol, days_back=5)
+        if u_bars:
+            latest_day = u_bars[-1][0].date()
+            day_bars = [b for b in u_bars if b[0].date() == latest_day]
+            price = u_bars[-1][4]
+            prev_close = u_prev if u_prev > 0 else day_bars[0][1]
+            gain_pct = round(((price - prev_close) / prev_close) * 100.0, 2) if prev_close > 0 else 0.0
+            quote = {
+                "symbol": symbol,
+                "name": symbol,
+                "price": price,
+                "prev_close": prev_close,
+                "open": day_bars[0][1] if day_bars else prev_close,
+                "high": max(b[2] for b in day_bars) if day_bars else price,
+                "low": min(b[3] for b in day_bars) if day_bars else price,
+                "volume": sum(b[5] for b in day_bars),
+                "change_percent": gain_pct,
+                "market_time": u_bars[-1][0].astimezone(timezone.utc).isoformat(),
+            }
+            ohlcv = [
+                {"ts": int(b[0].timestamp()), "open": b[1], "high": b[2], "low": b[3], "close": b[4], "volume": b[5]}
+                for b in u_bars
+            ]
+            return symbol, quote, ohlcv
+    except Exception:
+        pass
+
     formatted = f"{symbol}.NS" if not symbol.endswith(".NS") and not symbol.endswith(".BO") else symbol
     url = f"https://query1.finance.yahoo.com/v8/finance/chart/{formatted}?interval=5m&range=5d"
     headers = {

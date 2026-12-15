@@ -131,7 +131,9 @@ public class IndiaDayTraderService(
                             var strikeStr = oc.AtmStrike > 0
                                 ? (oc.AtmStrike == Math.Floor(oc.AtmStrike) ? ((int)oc.AtmStrike).ToString() : oc.AtmStrike.ToString("0.##"))
                                 : "";
-                            var expiryTag = DateTime.UtcNow.ToString("yyMMM", System.Globalization.CultureInfo.InvariantCulture).ToUpperInvariant();
+                            var expiryTag = (oc.ExpiryDate.HasValue
+                                ? oc.ExpiryDate.Value.ToString("yyMMM", System.Globalization.CultureInfo.InvariantCulture)
+                                : DateTime.UtcNow.ToString("yyMMM", System.Globalization.CultureInfo.InvariantCulture)).ToUpperInvariant();
                             var matchedOptSym = !string.IsNullOrEmpty(strikeStr) ? $"{sig.Symbol}{expiryTag}{strikeStr}CE" : sig.OptionSymbol;
                             var matchedLabel = !string.IsNullOrEmpty(strikeStr) ? $"{strikeStr} CE (Δ {oc.Delta:F2})" : sig.SuggestedAtmOption;
 
@@ -297,7 +299,9 @@ public class IndiaDayTraderService(
                     var strikeStr = oc.AtmStrike > 0
                         ? (oc.AtmStrike == Math.Floor(oc.AtmStrike) ? ((int)oc.AtmStrike).ToString() : oc.AtmStrike.ToString("0.##"))
                         : "";
-                    var expiryTag = DateTime.UtcNow.ToString("yyMMM", System.Globalization.CultureInfo.InvariantCulture).ToUpperInvariant();
+                    var expiryTag = (oc.ExpiryDate.HasValue
+                        ? oc.ExpiryDate.Value.ToString("yyMMM", System.Globalization.CultureInfo.InvariantCulture)
+                        : DateTime.UtcNow.ToString("yyMMM", System.Globalization.CultureInfo.InvariantCulture)).ToUpperInvariant();
                     var matchedOptSym = !string.IsNullOrEmpty(strikeStr) ? $"{hit.Symbol}{expiryTag}{strikeStr}CE" : hit.OptionSymbol;
                     var matchedLabel = !string.IsNullOrEmpty(strikeStr) ? $"{strikeStr} CE (Δ {oc.Delta:F2})" : hit.SuggestedAtmOption;
 
@@ -912,8 +916,44 @@ public class IndiaDayTraderService(
         return false;
     }
 
-    private static async Task<(int ExitCode, string StdOut, string StdErr)> RunPythonProcessAsync(string arguments, CancellationToken ct, int timeoutSeconds = 30)
+    private async Task<string?> TryGetCachedUpstoxAccessTokenAsync(CancellationToken ct)
     {
+        if (scopeFactory == null) return null;
+        const string key = "upstox:access_token:cached";
+        if (memoryCache.TryGetValue(key, out string? cached))
+            return cached;
+
+        try
+        {
+            using var scope = scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
+            var encryption = scope.ServiceProvider.GetRequiredService<ICredentialEncryptionService>();
+            var conn = await db.BrokerConnections
+                .AsNoTracking()
+                .Include(b => b.BrokerProvider)
+                .Where(b => b.IsActive && b.IsAuthenticated && b.BrokerProvider.Code == BrokerCode.Upstox && !string.IsNullOrWhiteSpace(b.EncryptedAccessToken))
+                .FirstOrDefaultAsync(ct);
+
+            if (conn == null || (conn.TokenExpiresAtUtc.HasValue && conn.TokenExpiresAtUtc.Value <= DateTime.UtcNow))
+            {
+                memoryCache.Set<string?>(key, null, TimeSpan.FromMinutes(1));
+                return null;
+            }
+
+            var token = encryption.Decrypt(conn.EncryptedAccessToken!);
+            if (!string.IsNullOrWhiteSpace(token))
+            {
+                memoryCache.Set(key, token, TimeSpan.FromMinutes(2));
+                return token;
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private async Task<(int ExitCode, string StdOut, string StdErr)> RunPythonProcessAsync(string arguments, CancellationToken ct, int timeoutSeconds = 30)
+    {
+        var upstoxToken = await TryGetCachedUpstoxAccessTokenAsync(ct);
         var psi = new ProcessStartInfo
         {
             FileName = OperatingSystem.IsWindows() ? "python" : "python3",
@@ -923,6 +963,10 @@ public class IndiaDayTraderService(
             UseShellExecute = false,
             CreateNoWindow = true
         };
+        if (!string.IsNullOrWhiteSpace(upstoxToken))
+        {
+            psi.Environment["UPSTOX_ACCESS_TOKEN"] = upstoxToken;
+        }
 
         using var process = new Process { StartInfo = psi };
         process.Start();
@@ -1244,7 +1288,8 @@ public class IndiaDayTraderService(
                 AtmCeSpreadPct = atmCeSpreadPct,
                 OptionLtp = atmCeLtp is > 0 ? atmCeLtp : baseDto.OptionLtp,
                 BullishOiConfirmed = bullishOi,
-                OptionLiquid = optionLiquid
+                OptionLiquid = optionLiquid,
+                ExpiryDate = nearestExpiry
             };
         }
         catch (Exception ex)
@@ -1467,7 +1512,8 @@ public class IndiaDayTraderService(
                 AtmCeSpreadPct = atmCeSpreadPct,
                 OptionLtp = atmCeLtp is > 0 ? atmCeLtp : baseDto.OptionLtp,
                 BullishOiConfirmed = bullishOi,
-                OptionLiquid = optionLiquid
+                OptionLiquid = optionLiquid,
+                ExpiryDate = nearestExpiry
             };
         }
         catch (Exception ex)

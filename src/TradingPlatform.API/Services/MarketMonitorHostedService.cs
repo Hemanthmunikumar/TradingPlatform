@@ -518,9 +518,9 @@ public class MarketMonitorHostedService(
                                 logger.LogWarning("MarketMonitor STRONG_BUY skipped {Symbol}: heavy Call OI wall at ₹{Wall}", q.Symbol, oc.CallOiWall);
                                 continue;
                             }
-                            if (string.Equals(oc.Source, "upstox-live", StringComparison.OrdinalIgnoreCase) && !oc.BullishOiConfirmed)
+                            if (!string.Equals(oc.Source, "upstox-live", StringComparison.OrdinalIgnoreCase) || !oc.BullishOiConfirmed)
                             {
-                                logger.LogInformation("MarketMonitor STRONG_BUY skipped {Symbol}: bearish live Option Chain OI", q.Symbol);
+                                logger.LogInformation("MarketMonitor STRONG_BUY skipped {Symbol}: requires live Upstox F&O option chain with bullish OI (source={Source})", q.Symbol, oc.Source);
                                 continue;
                             }
 
@@ -701,7 +701,9 @@ public class MarketMonitorHostedService(
                     var strikeStr = isLiveOc
                         ? (oc.AtmStrike == Math.Floor(oc.AtmStrike) ? ((int)oc.AtmStrike).ToString() : oc.AtmStrike.ToString("0.##"))
                         : "";
-                    var expiryTag = DateTime.UtcNow.ToString("yyMMM", System.Globalization.CultureInfo.InvariantCulture).ToUpperInvariant();
+                    var expiryTag = (oc.ExpiryDate.HasValue
+                        ? oc.ExpiryDate.Value.ToString("yyMMM", System.Globalization.CultureInfo.InvariantCulture)
+                        : DateTime.UtcNow.ToString("yyMMM", System.Globalization.CultureInfo.InvariantCulture)).ToUpperInvariant();
                     var matchedOptSym = !string.IsNullOrEmpty(strikeStr) ? $"{item.Symbol}{expiryTag}{strikeStr}CE" : item.OptionSymbol;
 
                     var pick = SelectBestInstrument(

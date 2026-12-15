@@ -186,7 +186,8 @@ public record OptionChainGreeksDto(
     decimal? AtmCeSpreadPct = null,
     decimal? OptionLtp = null,
     bool BullishOiConfirmed = false,
-    bool OptionLiquid = false
+    bool OptionLiquid = false,
+    DateOnly? ExpiryDate = null
 );
 
 public record LiveMarketQuoteDto(
