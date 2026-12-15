@@ -128,8 +128,17 @@ public class IndiaDayTraderService(
                             || string.Equals(oc.Source, "kite-live", StringComparison.OrdinalIgnoreCase))
                         {
                             var optLtp = oc.OptionLtp ?? sig.OptionLtp;
+                            var strikeStr = oc.AtmStrike > 0
+                                ? (oc.AtmStrike == Math.Floor(oc.AtmStrike) ? ((int)oc.AtmStrike).ToString() : oc.AtmStrike.ToString("0.##"))
+                                : "";
+                            var expiryTag = DateTime.UtcNow.ToString("yyMMM", System.Globalization.CultureInfo.InvariantCulture).ToUpperInvariant();
+                            var matchedOptSym = !string.IsNullOrEmpty(strikeStr) ? $"{sig.Symbol}{expiryTag}{strikeStr}CE" : sig.OptionSymbol;
+                            var matchedLabel = !string.IsNullOrEmpty(strikeStr) ? $"{strikeStr} CE (Δ {oc.Delta:F2})" : sig.SuggestedAtmOption;
+
                             signalsList[i] = sig with
                             {
+                                OptionSymbol = matchedOptSym,
+                                SuggestedAtmOption = matchedLabel,
                                 OptionLtp = optLtp,
                                 OptionStopLoss = optLtp > 0 ? Math.Round(optLtp * 0.90m, 2) : sig.OptionStopLoss,
                                 OptionTarget = optLtp > 0 ? Math.Round(optLtp * 1.20m, 2) : sig.OptionTarget,
@@ -285,8 +294,17 @@ public class IndiaDayTraderService(
                     || string.Equals(oc.Source, "kite-live", StringComparison.OrdinalIgnoreCase))
                 {
                     var optLtp = oc.OptionLtp ?? hit.OptionLtp ?? 0m;
+                    var strikeStr = oc.AtmStrike > 0
+                        ? (oc.AtmStrike == Math.Floor(oc.AtmStrike) ? ((int)oc.AtmStrike).ToString() : oc.AtmStrike.ToString("0.##"))
+                        : "";
+                    var expiryTag = DateTime.UtcNow.ToString("yyMMM", System.Globalization.CultureInfo.InvariantCulture).ToUpperInvariant();
+                    var matchedOptSym = !string.IsNullOrEmpty(strikeStr) ? $"{hit.Symbol}{expiryTag}{strikeStr}CE" : hit.OptionSymbol;
+                    var matchedLabel = !string.IsNullOrEmpty(strikeStr) ? $"{strikeStr} CE (Δ {oc.Delta:F2})" : hit.SuggestedAtmOption;
+
                     hits[i] = hit with
                     {
+                        OptionSymbol = matchedOptSym,
+                        SuggestedAtmOption = matchedLabel,
                         OptionLtp = optLtp > 0 ? optLtp : hit.OptionLtp,
                         OptionStopLoss = optLtp > 0 ? Math.Round(optLtp * 0.90m, 2) : hit.OptionStopLoss,
                         OptionTarget = optLtp > 0 ? Math.Round(optLtp * 1.20m, 2) : hit.OptionTarget,

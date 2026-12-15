@@ -36,7 +36,8 @@ public class MarketMonitorHostedService(
         decimal OptionLtp,
         decimal OptionSl,
         decimal OptionTgt,
-        DateTime ExpiresAtUtc);
+        DateTime ExpiresAtUtc,
+        int ConfirmHits = 0);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -262,7 +263,7 @@ public class MarketMonitorHostedService(
                     var activeKey = $"{today:yyyyMMdd}:EMA21:{ready.Symbol}";
                     if (!_alertedToday.Contains(activeKey))
                     {
-                        var buffer = Math.Max(0.15m, Math.Round(ready.SpotPrice * 0.0008m, 2));
+                        var buffer = Math.Max(0.25m, Math.Round(ready.SpotPrice * 0.0015m, 2));
                         var trigger = Math.Round(Math.Max(ready.SpotPrice, ready.Ema21) + buffer, 2);
                         _hotWatchlist[ready.Symbol] = new HotWatchItem(
                             Symbol: ready.Symbol,
@@ -286,7 +287,7 @@ public class MarketMonitorHostedService(
                         await tgBroadcast.SendToGroupAsync(
                             $"👀 <b>READY AT 21-EMA (2.5s Hot Watch Active — No Order Yet)</b>\n" +
                             $"<b>{ready.Symbol}</b> @ ₹{ready.SpotPrice:F2} (21-EMA: ₹{ready.Ema21:F2}, +{ready.GainPercent}%)\n" +
-                            $"Watching every 2.5s for bounce trigger above ₹{Math.Round(Math.Max(ready.SpotPrice, ready.Ema21) + Math.Max(0.15m, Math.Round(ready.SpotPrice * 0.0008m, 2)), 2):F2}.\n" +
+                            $"Watching every 2.5s (2-poll hold + NIFTY gate) for trigger above ₹{Math.Round(Math.Max(ready.SpotPrice, ready.Ema21) + Math.Max(0.25m, Math.Round(ready.SpotPrice * 0.0015m, 2)), 2):F2}.\n" +
                             $"ATM Option: {ready.SuggestedAtmOption} (Est. LTP ₹{ready.OptionLtp:F2})",
                             stoppingToken);
                     }
@@ -612,13 +613,33 @@ public class MarketMonitorHostedService(
                     if (!_hotWatchlist.TryGetValue(sym, out var item))
                         continue;
                     if (ltp >= item.TriggerPrice && ltp <= item.MaxChasePrice)
-                        triggered.Add((item, ltp));
+                    {
+                        var hits = item.ConfirmHits + 1;
+                        if (hits >= 2)
+                            triggered.Add((item with { ConfirmHits = hits }, ltp));
+                        else
+                            _hotWatchlist[sym] = item with { ConfirmHits = hits };
+                    }
                     else if (ltp > item.MaxChasePrice)
+                    {
                         _hotWatchlist.Remove(sym); // already ran too far, drop chase
+                    }
+                    else if (item.ConfirmHits > 0)
+                    {
+                        _hotWatchlist[sym] = item with { ConfirmHits = 0 }; // fell back below trigger
+                    }
                 }
 
                 if (triggered.Count == 0)
                     continue;
+
+                // Require NIFTY 50 regime NOT bearish before firing any HotWatch BUY
+                var regime = await scanner.GetNiftyRegimeAsync(stoppingToken);
+                if (!regime.AllowIntradayLongs)
+                {
+                    logger.LogInformation("HotWatch paused: {Summary}", regime.Summary);
+                    continue;
+                }
 
                 var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
                 var approvals = scope.ServiceProvider.GetRequiredService<ITradeApprovalService>();
@@ -673,11 +694,21 @@ public class MarketMonitorHostedService(
                         ? Math.Min(rawTgt, oc.CallOiWall.Value)
                         : rawTgt;
 
+                    var liveOptLtp = oc.OptionLtp is > 0 ? oc.OptionLtp.Value : item.OptionLtp;
+                    var isLiveOc = (string.Equals(oc.Source, "upstox-live", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(oc.Source, "kite-live", StringComparison.OrdinalIgnoreCase))
+                        && oc.AtmStrike > 0;
+                    var strikeStr = isLiveOc
+                        ? (oc.AtmStrike == Math.Floor(oc.AtmStrike) ? ((int)oc.AtmStrike).ToString() : oc.AtmStrike.ToString("0.##"))
+                        : "";
+                    var expiryTag = DateTime.UtcNow.ToString("yyMMM", System.Globalization.CultureInfo.InvariantCulture).ToUpperInvariant();
+                    var matchedOptSym = !string.IsNullOrEmpty(strikeStr) ? $"{item.Symbol}{expiryTag}{strikeStr}CE" : item.OptionSymbol;
+
                     var pick = SelectBestInstrument(
                         activeAccount.Configuration?.IntradayInstrumentMode ?? "Auto",
                         time, activeAccount.Configuration?.IntradayMaxOrderValue ?? 40000m,
                         item.Symbol, ltp, slPrice, tgtPrice,
-                        item.OptionSymbol, oc.OptionLtp ?? item.OptionLtp, item.OptionSl, item.OptionTgt, oc);
+                        matchedOptSym, liveOptLtp, 0m, 0m, oc);
 
                     var oiTag = FormatOiChgTag(oc);
                     var wallTag = oc.CallOiWall.HasValue ? $" | Wall: ₹{oc.CallOiWall.Value:N0}" : "";
@@ -803,8 +834,9 @@ public class MarketMonitorHostedService(
         if (normMode.Equals("Equity", StringComparison.OrdinalIgnoreCase) || !hasOption)
             return ("EQUITY", equitySymbol, "NSE", spotPrice, eqSl, eqTgt, "Routed to Equity MIS.");
 
-        var optSl = optionSl > 0 ? optionSl : Math.Round(optionLtp * 0.90m, 2);
-        var optTgt = optionTgt > 0 ? optionTgt : Math.Round(optionLtp * 1.20m, 2);
+        // Always derive Option SL (-10%) & Target (+20%) from the matched live optionLtp
+        var optSl = Math.Round(optionLtp * 0.90m, 2);
+        var optTgt = Math.Round(optionLtp * 1.20m, 2);
 
         if (normMode.Equals("Option", StringComparison.OrdinalIgnoreCase))
             return ("OPTION", optionSymbol!, "NFO", optionLtp, optSl, optTgt, "Options Only mode selected.");
