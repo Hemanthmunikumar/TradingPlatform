@@ -134,6 +134,7 @@ export interface PreMarketScanResponse {
   signals: PreMarket21EmaSignalDto[];
   stopLossPercent?: number;
   targetPercent?: number;
+  side?: string;
 }
 
 export interface IndiaOrbHitDto {

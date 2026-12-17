@@ -56,12 +56,15 @@ public class IndiaDayTraderService(
         CancellationToken ct = default,
         decimal minPrice = 0m,
         bool foOnly = false,
-        bool allowMockFallback = true)
+        bool allowMockFallback = true,
+        string side = "BULLISH")
     {
+        var normSide = string.Equals(side, "BEARISH", StringComparison.OrdinalIgnoreCase) ? "BEARISH" : "BULLISH";
+        var optType = normSide == "BEARISH" ? "PE" : "CE";
         var scriptPath = Path.Combine(_skillsDirectory, "india-scanner", "premarket_ema21.py");
         var inv = System.Globalization.CultureInfo.InvariantCulture;
         var mockFlag = allowMockFallback ? "--mock-fallback" : "--no-mock-fallback";
-        var args = $"\"{scriptPath}\" --min-gain {minGain.ToString(inv)} --max-gain {maxGain.ToString(inv)} --min-volume {minVolume} --min-price {minPrice.ToString(inv)} --json {mockFlag}";
+        var args = $"\"{scriptPath}\" --min-gain {minGain.ToString(inv)} --max-gain {maxGain.ToString(inv)} --min-volume {minVolume} --min-price {minPrice.ToString(inv)} --side {normSide} --json {mockFlag}";
         if (foOnly)
         {
             args += " --fo-only";
@@ -123,7 +126,7 @@ public class IndiaDayTraderService(
                     var sig = signalsList[i];
                     if (!string.Equals(sig.OiSource, "nse-live", StringComparison.OrdinalIgnoreCase))
                     {
-                        var oc = await GetOptionChainGreeksAsync(sig.Symbol, sig.SpotPrice, ct);
+                        var oc = await GetOptionChainGreeksAsync(sig.Symbol, sig.SpotPrice, ct, optType);
                         if (string.Equals(oc.Source, "upstox-live", StringComparison.OrdinalIgnoreCase)
                             || string.Equals(oc.Source, "kite-live", StringComparison.OrdinalIgnoreCase))
                         {
@@ -134,8 +137,8 @@ public class IndiaDayTraderService(
                             var expiryTag = (oc.ExpiryDate.HasValue
                                 ? oc.ExpiryDate.Value.ToString("yyMMM", System.Globalization.CultureInfo.InvariantCulture)
                                 : DateTime.UtcNow.ToString("yyMMM", System.Globalization.CultureInfo.InvariantCulture)).ToUpperInvariant();
-                            var matchedOptSym = !string.IsNullOrEmpty(strikeStr) ? $"{sig.Symbol}{expiryTag}{strikeStr}CE" : sig.OptionSymbol;
-                            var matchedLabel = !string.IsNullOrEmpty(strikeStr) ? $"{strikeStr} CE (Δ {oc.Delta:F2})" : sig.SuggestedAtmOption;
+                            var matchedOptSym = !string.IsNullOrEmpty(strikeStr) ? $"{sig.Symbol}{expiryTag}{strikeStr}{optType}" : sig.OptionSymbol;
+                            var matchedLabel = !string.IsNullOrEmpty(strikeStr) ? $"{strikeStr} {optType} (Δ {oc.Delta:F2})" : sig.SuggestedAtmOption;
 
                             signalsList[i] = sig with
                             {
@@ -161,7 +164,8 @@ public class IndiaDayTraderService(
                     minVolume,
                     root.TryGetProperty("totalScanned", out var tot) ? tot.GetInt32() : signalsList.Count,
                     signalsList.Count,
-                    signalsList
+                    signalsList,
+                    Side: normSide
                 );
             }
             else
@@ -228,10 +232,13 @@ public class IndiaDayTraderService(
         string? symbols = null,
         int minPrice = 20,
         long minTurnover = 50000000,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string side = "BULLISH")
     {
+        var normSide = string.Equals(side, "BEARISH", StringComparison.OrdinalIgnoreCase) ? "BEARISH" : "BULLISH";
+        var optType = normSide == "BEARISH" ? "PE" : "CE";
         var scriptPath = Path.Combine(_skillsDirectory, "india-scanner", "orb_15m.py");
-        var args = $"\"{scriptPath}\" --min-price {minPrice} --min-turnover {minTurnover} --range-minutes 5 --json";
+        var args = $"\"{scriptPath}\" --min-price {minPrice} --min-turnover {minTurnover} --range-minutes 5 --side {normSide} --json";
         if (!string.IsNullOrWhiteSpace(symbols))
         {
             args += $" --symbols \"{symbols}\"";
@@ -291,7 +298,7 @@ public class IndiaDayTraderService(
             var hit = hits[i];
             if (!string.Equals(hit.OiSource, "nse-live", StringComparison.OrdinalIgnoreCase))
             {
-                var oc = await GetOptionChainGreeksAsync(hit.Symbol, hit.Price, ct);
+                var oc = await GetOptionChainGreeksAsync(hit.Symbol, hit.Price, ct, optType);
                 if (string.Equals(oc.Source, "upstox-live", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(oc.Source, "kite-live", StringComparison.OrdinalIgnoreCase))
                 {
@@ -302,8 +309,8 @@ public class IndiaDayTraderService(
                     var expiryTag = (oc.ExpiryDate.HasValue
                         ? oc.ExpiryDate.Value.ToString("yyMMM", System.Globalization.CultureInfo.InvariantCulture)
                         : DateTime.UtcNow.ToString("yyMMM", System.Globalization.CultureInfo.InvariantCulture)).ToUpperInvariant();
-                    var matchedOptSym = !string.IsNullOrEmpty(strikeStr) ? $"{hit.Symbol}{expiryTag}{strikeStr}CE" : hit.OptionSymbol;
-                    var matchedLabel = !string.IsNullOrEmpty(strikeStr) ? $"{strikeStr} CE (Δ {oc.Delta:F2})" : hit.SuggestedAtmOption;
+                    var matchedOptSym = !string.IsNullOrEmpty(strikeStr) ? $"{hit.Symbol}{expiryTag}{strikeStr}{optType}" : hit.OptionSymbol;
+                    var matchedLabel = !string.IsNullOrEmpty(strikeStr) ? $"{strikeStr} {optType} (Δ {oc.Delta:F2})" : hit.SuggestedAtmOption;
 
                     hits[i] = hit with
                     {
@@ -674,10 +681,12 @@ public class IndiaDayTraderService(
     public async Task<OptionChainGreeksDto> GetOptionChainGreeksAsync(
         string symbol,
         decimal spotPrice = 0m,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string optionType = "CE")
     {
+        var normOptType = string.Equals(optionType, "PE", StringComparison.OrdinalIgnoreCase) ? "PE" : "CE";
         var cleanSymbol = SanitizeSymbol(symbol);
-        var cacheKey = $"skills:oc:{cleanSymbol}";
+        var cacheKey = $"skills:oc:{cleanSymbol}:{normOptType}";
         if (memoryCache.TryGetValue(cacheKey, out OptionChainGreeksDto? cached) && cached != null)
             return cached;
 
@@ -721,7 +730,7 @@ public class IndiaDayTraderService(
 
                 if (!string.Equals(dto.Source, "nse-live", StringComparison.OrdinalIgnoreCase))
                 {
-                    var liveDto = await TryFetchUpstoxOptionChainAsync(cleanSymbol, dto.SpotPrice > 0 ? dto.SpotPrice : spotPrice, dto, ct)
+                    var liveDto = await TryFetchUpstoxOptionChainAsync(cleanSymbol, dto.SpotPrice > 0 ? dto.SpotPrice : spotPrice, dto, ct, normOptType)
                                   ?? await TryFetchKiteOptionChainAsync(cleanSymbol, dto.SpotPrice > 0 ? dto.SpotPrice : spotPrice, dto, ct);
                     if (liveDto != null) dto = liveDto;
                 }
@@ -736,7 +745,7 @@ public class IndiaDayTraderService(
         }
 
         var fallback = new OptionChainGreeksDto(cleanSymbol, spotPrice, spotPrice, null, null, null, null, 25m, 0.5m, 0m, 0m, false, "unavailable", DateTime.UtcNow);
-        return await TryFetchUpstoxOptionChainAsync(cleanSymbol, spotPrice, fallback, ct)
+        return await TryFetchUpstoxOptionChainAsync(cleanSymbol, spotPrice, fallback, ct, normOptType)
                ?? await TryFetchKiteOptionChainAsync(cleanSymbol, spotPrice, fallback, ct)
                ?? fallback;
     }
@@ -1105,7 +1114,8 @@ public class IndiaDayTraderService(
         string symbol,
         decimal spotPrice,
         OptionChainGreeksDto baseDto,
-        CancellationToken ct)
+        CancellationToken ct,
+        string optionType = "CE")
     {
         if (scopeFactory == null || httpClientFactory == null)
             return null;
@@ -1182,8 +1192,9 @@ public class IndiaDayTraderService(
             }
 
             long totalCeOi = 0, totalPeOi = 0, totalCeChg = 0, totalPeChg = 0;
-            long bestCeOi = -1, bestCeChg = 0, bestPeOi = -1;
+            long bestCeOi = -1, bestCeChg = 0, bestPeOi = -1, bestPeChg = 0;
             decimal? callWall = null, putWall = null;
+            var isPut = string.Equals(optionType, "PE", StringComparison.OrdinalIgnoreCase);
             decimal liveSpot = spotPrice;
             decimal? chainPcr = null;
             var strikeRows = new List<(decimal Strike, JsonElement Row)>();
@@ -1218,11 +1229,13 @@ public class IndiaDayTraderService(
                 {
                     var oi = GetJsonLong(peMd, "oi");
                     var prevOi = peMd.TryGetProperty("prev_oi", out _) ? GetJsonLong(peMd, "prev_oi") : oi;
+                    var pChg = oi - prevOi;
                     totalPeOi += oi;
-                    totalPeChg += (oi - prevOi);
+                    totalPeChg += pChg;
                     if (strike <= liveSpot && oi > bestPeOi)
                     {
                         bestPeOi = oi;
+                        bestPeChg = pChg;
                         putWall = strike;
                     }
                 }
@@ -1240,9 +1253,10 @@ public class IndiaDayTraderService(
             decimal? atmCeLtp = null, atmCeSpreadPct = null;
             decimal ivPct = baseDto.IvPercent, delta = baseDto.Delta, theta = baseDto.ThetaPerDay, vega = baseDto.Vega;
 
-            if (atmRow.Strike > 0 && atmRow.Row.TryGetProperty("call_options", out var atmCe))
+            var optPropName = isPut ? "put_options" : "call_options";
+            if (atmRow.Strike > 0 && atmRow.Row.TryGetProperty(optPropName, out var atmOpt))
             {
-                if (atmCe.TryGetProperty("market_data", out var md))
+                if (atmOpt.TryGetProperty("market_data", out var md))
                 {
                     atmCeOi = GetJsonLong(md, "oi");
                     atmCeVol = GetJsonLong(md, "volume");
@@ -1252,10 +1266,10 @@ public class IndiaDayTraderService(
                     if (ask > 0 && bid > 0 && ask >= bid)
                         atmCeSpreadPct = Math.Round(((ask - bid) / ask) * 100m, 2);
                 }
-                if (atmCe.TryGetProperty("option_greeks", out var gr))
+                if (atmOpt.TryGetProperty("option_greeks", out var gr))
                 {
                     if (gr.TryGetProperty("iv", out var ivEl) && ivEl.TryGetDecimal(out var ivVal) && ivVal > 0) ivPct = Math.Round(ivVal, 2);
-                    if (gr.TryGetProperty("delta", out var dEl) && dEl.TryGetDecimal(out var dVal) && dVal > 0) delta = Math.Round(dVal, 3);
+                    if (gr.TryGetProperty("delta", out var dEl) && dEl.TryGetDecimal(out var dVal) && dVal != 0) delta = Math.Round(Math.Abs(dVal), 3);
                     if (gr.TryGetProperty("theta", out var tEl) && tEl.TryGetDecimal(out var tVal)) theta = Math.Round(tVal, 2);
                     if (gr.TryGetProperty("vega", out var vgEl) && vgEl.TryGetDecimal(out var vgVal)) vega = Math.Round(vgVal, 2);
                 }
@@ -1263,8 +1277,12 @@ public class IndiaDayTraderService(
 
             decimal? pcr = totalCeOi > 0 ? Math.Round((decimal)totalPeOi / totalCeOi, 2) : chainPcr;
             decimal? chgOiPcr = totalCeChg > 0 ? Math.Round((decimal)totalPeChg / totalCeChg, 2) : null;
-            var bullishOi = (totalPeChg > 0 && totalCeChg <= 0) || (totalPeChg > 0 && totalCeChg > 0 && totalPeChg >= totalCeChg);
-            var hasWall = callWall.HasValue && liveSpot > 0 && ((callWall.Value - liveSpot) / liveSpot) <= 0.006m && bestCeOi > bestPeOi * 1.8m && bestCeChg >= 0;
+            var oiConfirmed = isPut
+                ? ((totalCeChg > 0 && totalPeChg <= 0) || (totalCeChg > 0 && totalPeChg > 0 && totalCeChg >= totalPeChg))
+                : ((totalPeChg > 0 && totalCeChg <= 0) || (totalPeChg > 0 && totalCeChg > 0 && totalPeChg >= totalCeChg));
+            var hasWall = isPut
+                ? (putWall.HasValue && liveSpot > 0 && ((liveSpot - putWall.Value) / liveSpot) <= 0.006m && bestPeOi > bestCeOi * 1.8m && bestPeChg >= 0)
+                : (callWall.HasValue && liveSpot > 0 && ((callWall.Value - liveSpot) / liveSpot) <= 0.006m && bestCeOi > bestPeOi * 1.8m && bestCeChg >= 0);
             var optionLiquid = atmCeOi >= 500 && atmCeVol >= 50 && (!atmCeSpreadPct.HasValue || atmCeSpreadPct.Value <= 2.5m);
 
             return baseDto with
@@ -1287,7 +1305,7 @@ public class IndiaDayTraderService(
                 AtmCeOi = atmCeOi,
                 AtmCeSpreadPct = atmCeSpreadPct,
                 OptionLtp = atmCeLtp is > 0 ? atmCeLtp : baseDto.OptionLtp,
-                BullishOiConfirmed = bullishOi,
+                BullishOiConfirmed = oiConfirmed,
                 OptionLiquid = optionLiquid,
                 ExpiryDate = nearestExpiry
             };

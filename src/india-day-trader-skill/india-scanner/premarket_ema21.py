@@ -51,8 +51,8 @@ def load_fo_universe(limit: int = 40) -> list[str]:
     ]
 
 
-def get_atm_strike(symbol: str, spot_price: float) -> tuple[str, str]:
-    """Calculates ATM Call Option display label and NFO contract symbol."""
+def get_atm_strike(symbol: str, spot_price: float, option_type: str = "CE") -> tuple[str, str]:
+    """Calculates ATM Option display label and NFO contract symbol."""
     if spot_price <= 0:
         return "", ""
 
@@ -73,7 +73,8 @@ def get_atm_strike(symbol: str, spot_price: float) -> tuple[str, str]:
     strike_int = int(strike) if float(strike).is_integer() else strike
     now = datetime.now(timezone.utc)
     expiry_tag = now.strftime("%y%b").upper()
-    return f"{strike_int} CE", f"{symbol}{expiry_tag}{strike_int}CE"
+    opt_type = "PE" if str(option_type).upper() == "PE" else "CE"
+    return f"{strike_int} {opt_type}", f"{symbol}{expiry_tag}{strike_int}{opt_type}"
 
 
 def compute_ema(prices: list[float], period: int = 21) -> float:
@@ -232,18 +233,21 @@ def fetch_chart_bars(symbol: str, interval: str = "5m", range_str: str = "5d") -
     return []
 
 
-def check_uptrend(symbol: str, spot_price: float) -> tuple[bool, str]:
-    """Verifies higher-timeframe uptrend using Daily 21 EMA and 50 EMA."""
+def check_uptrend(symbol: str, spot_price: float, side: str = "BULLISH") -> tuple[bool, str]:
+    """Verifies higher-timeframe trend using Daily 21 EMA and 50 EMA."""
     daily_closes = fetch_chart_bars(symbol, interval="1d", range_str="3mo")
     if len(daily_closes) >= 21:
         d_ema21 = compute_ema(daily_closes, period=21)
         d_ema50 = compute_ema(daily_closes, period=min(50, len(daily_closes)))
-        is_uptrend = spot_price >= d_ema21 and d_ema21 >= (d_ema50 * 0.995)
-        note = f"Spot ₹{spot_price:.2f} vs Daily 21-EMA ₹{d_ema21:.2f} / 50-EMA ₹{d_ema50:.2f}"
-        return is_uptrend, note
+        if str(side).upper() == "BEARISH":
+            is_trend = spot_price <= d_ema21 and d_ema21 <= (d_ema50 * 1.005)
+            note = f"Spot ₹{spot_price:.2f} <= Daily 21-EMA ₹{d_ema21:.2f} / 50-EMA ₹{d_ema50:.2f}"
+        else:
+            is_trend = spot_price >= d_ema21 and d_ema21 >= (d_ema50 * 0.995)
+            note = f"Spot ₹{spot_price:.2f} vs Daily 21-EMA ₹{d_ema21:.2f} / 50-EMA ₹{d_ema50:.2f}"
+        return is_trend, note
 
-    # Offline/fallback conservative check: positive intraday momentum
-    return True, "Uptrend confirmed via pre-market positive momentum"
+    return True, "Trend confirmed via pre-market momentum"
 
 
 def check_news_sentiment(symbol: str) -> tuple[str, str]:
@@ -280,6 +284,7 @@ def main():
     parser.add_argument("--min-volume", type=int, default=20000, help="Minimum volume threshold (default: 20000)")
     parser.add_argument("--min-price", type=float, default=0.0, help="Minimum equity spot price in INR (default: 0)")
     parser.add_argument("--fo-only", action="store_true", default=False, help="Restrict scan to NSE F&O universe")
+    parser.add_argument("--side", type=str, default="BULLISH", help="BULLISH (CE) or BEARISH (PE)")
     parser.add_argument("--symbols", type=str, default="", help="Comma-separated symbols to scan")
     parser.add_argument("--json", action="store_true", default=True, help="Output JSON")
     parser.add_argument("--mock-fallback", dest="mock_fallback", action="store_true", default=True, help="Include mock fallback if off-market")
@@ -294,6 +299,9 @@ def main():
         target_symbols = fo_universe
     quotes, bars_map = fetch_yahoo_quotes(target_symbols)
 
+    is_bearish = str(args.side).strip().upper() == "BEARISH"
+    opt_type = "PE" if is_bearish else "CE"
+
     hits = []
     for sym in target_symbols:
         q = quotes.get(sym)
@@ -304,14 +312,14 @@ def main():
             if sym not in ("RELIANCE", "TATAMOTORS", "BEL", "HAL"):
                 continue
             prev_close = 1250.0 if sym == "RELIANCE" else (980.0 if sym == "TATAMOTORS" else (310.0 if sym == "BEL" else 4200.0))
-            gain_pct = 1.85 if sym in ("RELIANCE", "TATAMOTORS") else 1.45
+            gain_pct = -1.85 if is_bearish else (1.85 if sym in ("RELIANCE", "TATAMOTORS") else 1.45)
             current_price = round(prev_close * (1 + (gain_pct / 100.0)), 2)
             q = {
                 "symbol": sym,
                 "name": f"{sym} India Ltd",
                 "price": current_price,
                 "prev_close": prev_close,
-                "open": round(prev_close * 1.015, 2),
+                "open": round(prev_close * (0.985 if is_bearish else 1.015), 2),
                 "high": round(current_price * 1.008, 2),
                 "low": round(current_price * 0.992, 2),
                 "volume": 450000,
@@ -328,14 +336,17 @@ def main():
 
         volume = q["volume"]
 
-        # Rule 1 & 4: Pre-market gain window (1% - 2.5%) and Volume > 20,000
-        if not (args.min_gain <= gain_percent <= args.max_gain):
-            continue
+        # Rule 1 & 4: Pre-market gain/loss window (1% - 2.5% in direction) and Volume > 20,000
+        if is_bearish:
+            if not (-args.max_gain <= gain_percent <= -args.min_gain):
+                continue
+        else:
+            if not (args.min_gain <= gain_percent <= args.max_gain):
+                continue
         if volume < args.min_volume:
             continue
 
-        # Rule 6: Intraday 5m 21-EMA + 9-EMA Rotation Zone, 15m HTF Bias, Volume & Two-Stage Bounce Confirmation
-        # (Run fast in-memory 5m math BEFORE extra HTTP calls for Daily uptrend / Google News RSS)
+        # Rule 6: Intraday 5m 21-EMA + 9-EMA Rotation Zone, 15m HTF Bias, Volume & Two-Stage Confirmation
         ohlcv = bars_map.get(sym)
         if not ohlcv:
             raw_closes = fetch_chart_bars(sym, interval="5m", range_str="5d")
@@ -347,11 +358,14 @@ def main():
             ema9_series = compute_ema_series(closes, period=9)
             ema21 = round(ema21_series[-1], 2)
             ema9 = round(ema9_series[-1], 2)
-            ema21_rising = len(ema21_series) >= 4 and ema21_series[-1] >= ema21_series[-4]
-            rotation_zone = ema9 >= ema21 and ema21_rising
+            if is_bearish:
+                ema21_slope_ok = len(ema21_series) >= 4 and ema21_series[-1] <= ema21_series[-4]
+                rotation_zone = ema9 <= ema21 and ema21_slope_ok
+            else:
+                ema21_slope_ok = len(ema21_series) >= 4 and ema21_series[-1] >= ema21_series[-4]
+                rotation_zone = ema9 >= ema21 and ema21_slope_ok
         else:
-            ema21 = round(price * 0.998, 2)
-            ema21_rising = True
+            ema21 = round(price * (1.002 if is_bearish else 0.998), 2)
             rotation_zone = True
 
         # 15-minute higher-timeframe bias
@@ -359,18 +373,20 @@ def main():
         htf_15m_ok = True
         if len(bars_15m) >= 21:
             ema21_15m = compute_ema(bars_15m, period=21)
-            htf_15m_ok = price >= (ema21_15m * 0.998)
+            htf_15m_ok = (price <= (ema21_15m * 1.002)) if is_bearish else (price >= (ema21_15m * 0.998))
 
         dist_percent = round(((price - ema21) / ema21) * 100.0, 2) if ema21 > 0 else 0.0
         recent_bars = ohlcv[-6:] if len(ohlcv) >= 6 else ohlcv
         recent_high = max((b["high"] for b in recent_bars), default=price)
+        recent_low = min((b["low"] for b in recent_bars), default=price)
         pullback_low = min((b["low"] for b in recent_bars[-4:]), default=price)
+        pullback_high = max((b["high"] for b in recent_bars[-4:]), default=price)
         avg_vol = (sum(b["volume"] for b in ohlcv[-20:]) / min(20, len(ohlcv))) if ohlcv else 0.0
         last_bar = ohlcv[-1] if ohlcv else {"open": price, "high": price, "low": price, "close": price, "volume": 0}
         prev_bar = ohlcv[-2] if len(ohlcv) >= 2 else last_bar
         prev_prev_bar = ohlcv[-3] if len(ohlcv) >= 3 else prev_bar
 
-        # Intraday VWAP filter (today's bars only) to avoid catching falling knives below VWAP
+        # Intraday VWAP filter (today's bars only)
         vwap = 0.0
         if ohlcv and ohlcv[-1].get("ts", 0) > 0:
             latest_day_utc = datetime.fromtimestamp(ohlcv[-1]["ts"], tz=timezone.utc).date()
@@ -378,28 +394,10 @@ def main():
             tot_v = sum(b["volume"] for b in today_bars)
             if tot_v > 0:
                 vwap = sum(((b["high"] + b["low"] + b["close"]) / 3.0) * b["volume"] for b in today_bars) / tot_v
-        vwap_ok = vwap <= 0.0 or price >= vwap
+        vwap_ok = vwap <= 0.0 or (price <= vwap if is_bearish else price >= vwap)
 
-        # Pullback detection: quiet pullback into 21-EMA zone
-        touched_ema_zone = any(
-            ((b["low"] - ema21) / ema21) * 100.0 <= 0.35 and ((b["close"] - ema21) / ema21) * 100.0 >= -0.45
-            for b in recent_bars[-4:]
-        ) if ema21 > 0 else False
-        is_pulling_back = (-0.30 <= dist_percent <= 0.35) and (recent_high > price or touched_ema_zone)
-
-        # Confirmation bounce: COMPLETED 5m candle only (never trigger on unclosed bar)
-        # Must close bullish above 21-EMA, break prior close & match/clear prior high, <=40% upper wick,
-        # and show rising volume vs the quiet pullback bars (avoid inflated 09:15/09:20 opening volume).
         bounce_buffer = max(0.20, round(price * 0.0005, 2))
         prev_range = max(prev_bar["high"] - prev_bar["low"], 0.0)
-        prev_wick_ok = prev_range <= 0.0 or ((prev_bar["high"] - prev_bar["close"]) <= 0.40 * prev_range)
-        bullish_candle = (
-            prev_bar["close"] > prev_bar["open"]
-            and prev_bar["close"] >= (ema21 + bounce_buffer)
-            and prev_bar["close"] > prev_prev_bar["close"]
-            and prev_bar["high"] >= prev_prev_bar["high"]
-            and prev_wick_ok
-        )
         pullback_vols = [b["volume"] for b in ohlcv[-5:-2] if b.get("volume", 0) > 0]
         pullback_avg_vol = (sum(pullback_vols) / len(pullback_vols)) if pullback_vols else avg_vol
         volume_bounce = (
@@ -407,25 +405,60 @@ def main():
             or prev_bar["volume"] >= (pullback_avg_vol * 1.20)
             or (avg_vol > 0 and prev_bar["volume"] >= (avg_vol * 1.25))
         )
-        crossed_prev_pullback = price >= (ema21 + bounce_buffer) and (prev_bar["low"] <= ema21 * 1.0035 or touched_ema_zone)
 
-        if rotation_zone and htf_15m_ok and vwap_ok and bullish_candle and volume_bounce and crossed_prev_pullback:
-            status = "ACTIVE_BUY_AT_21EMA"
-        elif rotation_zone and htf_15m_ok and vwap_ok and is_pulling_back:
-            status = "READY_AT_21EMA"
+        if is_bearish:
+            touched_ema_zone = any(
+                ((b["high"] - ema21) / ema21) * 100.0 >= -0.35 and ((b["close"] - ema21) / ema21) * 100.0 <= 0.45
+                for b in recent_bars[-4:]
+            ) if ema21 > 0 else False
+            is_pulling_back = (-0.35 <= dist_percent <= 0.30) and (recent_low < price or touched_ema_zone)
+            prev_wick_ok = prev_range <= 0.0 or ((prev_bar["close"] - prev_bar["low"]) <= 0.40 * prev_range)
+            reject_candle = (
+                prev_bar["close"] < prev_bar["open"]
+                and prev_bar["close"] <= (ema21 - bounce_buffer)
+                and prev_bar["close"] < prev_prev_bar["close"]
+                and prev_bar["low"] <= prev_prev_bar["low"]
+                and prev_wick_ok
+            )
+            crossed_prev_pullback = price <= (ema21 - bounce_buffer) and (prev_bar["high"] >= ema21 * 0.9965 or touched_ema_zone)
+            if rotation_zone and htf_15m_ok and vwap_ok and reject_candle and volume_bounce and crossed_prev_pullback:
+                status = "ACTIVE_PE_AT_21EMA"
+            elif rotation_zone and htf_15m_ok and vwap_ok and is_pulling_back:
+                status = "READY_BEAR_AT_21EMA"
+            else:
+                status = "MONITORING_PULLBACK"
         else:
-            status = "MONITORING_PULLBACK"
+            touched_ema_zone = any(
+                ((b["low"] - ema21) / ema21) * 100.0 <= 0.35 and ((b["close"] - ema21) / ema21) * 100.0 >= -0.45
+                for b in recent_bars[-4:]
+            ) if ema21 > 0 else False
+            is_pulling_back = (-0.30 <= dist_percent <= 0.35) and (recent_high > price or touched_ema_zone)
+            prev_wick_ok = prev_range <= 0.0 or ((prev_bar["high"] - prev_bar["close"]) <= 0.40 * prev_range)
+            bullish_candle = (
+                prev_bar["close"] > prev_bar["open"]
+                and prev_bar["close"] >= (ema21 + bounce_buffer)
+                and prev_bar["close"] > prev_prev_bar["close"]
+                and prev_bar["high"] >= prev_prev_bar["high"]
+                and prev_wick_ok
+            )
+            crossed_prev_pullback = price >= (ema21 + bounce_buffer) and (prev_bar["low"] <= ema21 * 1.0035 or touched_ema_zone)
+            if rotation_zone and htf_15m_ok and vwap_ok and bullish_candle and volume_bounce and crossed_prev_pullback:
+                status = "ACTIVE_BUY_AT_21EMA"
+            elif rotation_zone and htf_15m_ok and vwap_ok and is_pulling_back:
+                status = "READY_AT_21EMA"
+            else:
+                status = "MONITORING_PULLBACK"
 
-        # Rule 2 & 3: Daily Uptrend & News checks (only for stocks passing fast 5m checks)
-        is_uptrend, _ = check_uptrend(sym, price)
-        if not is_uptrend:
+        # Rule 2 & 3: Daily Trend & News checks (only for stocks passing fast 5m checks)
+        is_trend, _ = check_uptrend(sym, price, args.side)
+        if not is_trend:
             continue
         news_sentiment, news_headline = check_news_sentiment(sym)
-        if news_sentiment == "NEGATIVE":
+        if not is_bearish and news_sentiment == "NEGATIVE":
             continue
 
-        # Rule 5: Best-Value ATM Option Strike (using option_chain Black-Scholes / NSE chain when available)
-        atm_label, option_symbol = get_atm_strike(sym, price)
+        # Rule 5: Best-Value ATM Option Strike
+        atm_label, option_symbol = get_atm_strike(sym, price, opt_type)
         option_ltp = round(max(price * 0.028, 5.0), 2)
         total_ce_chg_oi = 0
         total_pe_chg_oi = 0
@@ -443,7 +476,7 @@ def main():
             elif bs.get("theoreticalPrice", 0) > 1.0:
                 option_ltp = round(float(bs["theoreticalPrice"]), 2)
             strike_int = int(strike_val) if float(strike_val).is_integer() else strike_val
-            atm_label = f"{strike_int} CE (Δ {oc_data.get('delta', 0.5):.2f})"
+            atm_label = f"{strike_int} {opt_type} (Δ {oc_data.get('delta', 0.5):.2f})"
             total_ce_chg_oi = int(oc_data.get("totalCeChgOi") or 0)
             total_pe_chg_oi = int(oc_data.get("totalPeChgOi") or 0)
             call_oi_wall = oc_data.get("callOiWall")
@@ -456,9 +489,13 @@ def main():
         option_sl = round(option_ema21 * 0.975, 2)  # 2.5% below Option 21 EMA
         option_target = round(option_ltp * 1.10, 2)  # +10% Option Target
 
-        # Structure-based Spot SL: slightly below pullback low / 21-EMA (not right on EMA)
-        spot_sl = round(min(pullback_low, ema21) * 0.997, 2)
-        spot_target = round(price + max((price - spot_sl) * 2.0, price * 0.03), 2)
+        # Structure-based Spot SL/Target
+        if is_bearish:
+            spot_sl = round(max(pullback_high, ema21) * 1.003, 2)
+            spot_target = round(price - max((spot_sl - price) * 2.0, price * 0.03), 2)
+        else:
+            spot_sl = round(min(pullback_low, ema21) * 0.997, 2)
+            spot_target = round(price + max((price - spot_sl) * 2.0, price * 0.03), 2)
 
         hits.append({
             "symbol": sym,

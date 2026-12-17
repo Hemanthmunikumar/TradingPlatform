@@ -435,7 +435,9 @@ public class AiAdvisorController(
         }
 
         var allowMock = activeAccount?.TradingMode != TradingMode.Live;
-        var raw = await indiaDayTraderService.ScanPreMarket21EmaAsync(minGain, maxGain, effectiveVolume, symbols, ct, minPrice, foOnly, allowMock);
+        var regime = await indiaDayTraderService.GetNiftyRegimeAsync(ct);
+        var side = !regime.AllowIntradayLongs ? "BEARISH" : "BULLISH";
+        var raw = await indiaDayTraderService.ScanPreMarket21EmaAsync(minGain, maxGain, effectiveVolume, symbols, ct, minPrice, foOnly, allowMock, side);
         var slFactor = 1m - (slPct / 100m);
         var tgtFactor = 1m + (tgtPct / 100m);
 
@@ -490,7 +492,9 @@ public class AiAdvisorController(
         var minPrice = activeAccount?.Configuration?.IntradayMinPrice > 0
             ? (int)activeAccount.Configuration.IntradayMinPrice
             : 300;
-        var raw = await indiaDayTraderService.ScanOrbBreakoutsAsync(symbols, minPrice: minPrice, ct: ct);
+        var regime = await indiaDayTraderService.GetNiftyRegimeAsync(ct);
+        var side = !regime.AllowIntradayLongs ? "BEARISH" : "BULLISH";
+        var raw = await indiaDayTraderService.ScanOrbBreakoutsAsync(symbols, minPrice: minPrice, ct: ct, side: side);
         var defaultMarketUtc = GetLastNseMarketTimestampUtc();
         var triggeredToday = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
 

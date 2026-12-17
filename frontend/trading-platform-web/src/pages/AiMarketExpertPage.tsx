@@ -1440,8 +1440,21 @@ export const AiMarketExpertPage: React.FC = () => {
                 </button>
               </div>
             </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
+                niftyRegime?.allowIntradayLongs === false
+                  ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                  : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+              }`}>
+                {niftyRegime?.allowIntradayLongs === false ? '🔴 Bearish Regime — Scanning PUT (PE)' : '🟢 Bullish/Neutral — Scanning CALL (CE)'}
+              </span>
+            </div>
             <p className="text-slate-300 leading-relaxed">
-              Scans <strong>F&amp;O segment</strong> pre-market gainers up <strong>{minGain}% to {maxGain}%</strong> in a confirmed <strong>uptrend</strong> with positive news support and volume (≥ {minVolume.toLocaleString()} shares). After open, waits for a pullback touching the <strong>21 EMA</strong>, auto-selects the <strong>ATM Call Option</strong>, and sets <strong>Option SL (-2.5% below 21 EMA)</strong> &amp; <strong>Target (+10%)</strong>.
+              {niftyRegime?.allowIntradayLongs === false ? (
+                <>Scans <strong>F&amp;O segment</strong> bearish movers down <strong>-{minGain}% to -{maxGain}%</strong> in a confirmed <strong>downtrend</strong> below VWAP (≥ {minVolume.toLocaleString()} shares). Waits for a pullback into the falling <strong>21 EMA</strong>, auto-selects the <strong>ATM Put Option (PE)</strong>, and sets <strong>Option SL (-10%)</strong> &amp; <strong>Target (+20%)</strong>.</>
+              ) : (
+                <>Scans <strong>F&amp;O segment</strong> pre-market gainers up <strong>{minGain}% to {maxGain}%</strong> in a confirmed <strong>uptrend</strong> with positive news support and volume (≥ {minVolume.toLocaleString()} shares). After open, waits for a pullback touching the <strong>21 EMA</strong>, auto-selects the <strong>ATM Call Option (CE)</strong>, and sets <strong>Option SL (-10%)</strong> &amp; <strong>Target (+20%)</strong>.</>
+              )}
             </p>
           </div>
 
@@ -1621,11 +1634,24 @@ export const AiMarketExpertPage: React.FC = () => {
       {/* TAB 2: NSE OPENING RANGE BREAKOUTS (ORB) */}
       {activeStrategyTab === 'orb' && (
         <div className="space-y-4">
-          <div className="p-4 rounded-xl bg-sky-950/20 border border-sky-600/30 text-xs">
-            <span className="font-bold text-sky-300 text-sm block mb-1">
-              5m Opening-Range Breakouts (ORB 09:15 - 09:20 AM IST)
-            </span>
-            Identifies liquid F&amp;O stocks breaking above the 5-minute opening high with Call OI wall protection, Wilder&apos;s RSI confirmation, Best-Value ATM Option pricing, and CAS 15:12 square-off enforcement.
+          <div className="p-4 rounded-xl bg-sky-950/20 border border-sky-600/30 text-xs space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-bold text-sky-300 text-sm">
+                5m Opening-Range {niftyRegime?.allowIntradayLongs === false ? 'Breakdowns (PE)' : 'Breakouts (CE)'} (ORB 09:15 - 09:20 AM IST)
+              </span>
+              <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
+                niftyRegime?.allowIntradayLongs === false
+                  ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                  : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+              }`}>
+                {niftyRegime?.allowIntradayLongs === false ? '🔴 Bearish Regime — Scanning PUT (PE)' : '🟢 Bullish/Neutral — Scanning CALL (CE)'}
+              </span>
+            </div>
+            <p className="text-slate-300">
+              {niftyRegime?.allowIntradayLongs === false
+                ? 'Identifies liquid F&O stocks breaking below the 5-minute opening low with Put support wall protection, RSI (32–45), VWAP & 1.5x volume surge, and Best-Value ATM Put (PE) Option pricing.'
+                : 'Identifies liquid F&O stocks breaking above the 5-minute opening high with Call OI wall protection, Wilder\'s RSI (55–68), VWAP & 1.5x volume surge, and Best-Value ATM Call (CE) Option pricing.'}
+            </p>
           </div>
 
           {/* Today's Triggered 5m ORB Alerts */}

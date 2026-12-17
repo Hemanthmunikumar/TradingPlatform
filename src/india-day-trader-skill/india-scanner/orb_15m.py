@@ -48,7 +48,9 @@ def compute_rsi(closes, period=14):
 
 
 def scan_symbol_orb(args_tuple):
-    sym, min_price, min_turnover, range_minutes = args_tuple
+    sym, min_price, min_turnover, range_minutes, side = args_tuple
+    is_bearish = str(side).strip().upper() == "BEARISH"
+    opt_type = "PE" if is_bearish else "CE"
     try:
         bars = []
         prev_close = 0.0
@@ -120,34 +122,44 @@ def scan_symbol_orb(args_tuple):
         trigger_bar = post_or_bars[-2] if len(post_or_bars) >= 2 else post_or_bars[-1]
         t_open, t_high, t_low, t_close, t_vol = trigger_bar[1], trigger_bar[2], trigger_bar[3], trigger_bar[4], trigger_bar[5]
 
-        # Strong bullish close above OR High, above VWAP, and low upper wick (<= 35% of candle range)
         candle_range = max(t_high - t_low, 0.0)
-        upper_wick_ok = candle_range <= 0.0 or ((t_high - t_close) <= 0.35 * candle_range)
         non_zero_vols = [b[5] for b in day_bars[-15:] if b[5] > 0]
         avg_5m_vol = (sum(non_zero_vols) / len(non_zero_vols)) if non_zero_vols else 0.0
         vol_surge_ok = avg_5m_vol <= 0 or t_vol >= (avg_5m_vol * 1.5)
 
-        ext_pct = ((price - or_high) / or_high) if or_high > 0 else 0.0
-        vwap_ok = vwap <= 0 or price >= vwap
-
-        if not (t_close > t_open and t_close > or_high and price > or_high and price > prev_close and upper_wick_ok and vol_surge_ok and vwap_ok):
-            return None
-        if ext_pct < 0.001 or ext_pct > 0.008:
-            return None
-
         all_closes = [b[4] for b in bars[-40:]]
         rsi = compute_rsi(all_closes, 14)
-        # Sweet spot RSI (55-68): avoid exhausted overbought spikes (> 68)
-        if rsi < 55.0 or rsi > 68.0:
-            return None
 
-        # Best-value ATM Call Option pricing (reusing option_chain.py Black-Scholes / NSE chain)
+        if is_bearish:
+            lower_wick_ok = candle_range <= 0.0 or ((t_close - t_low) <= 0.35 * candle_range)
+            ext_pct = ((or_low - price) / or_low) if or_low > 0 else 0.0
+            vwap_ok = vwap <= 0 or price <= vwap
+            if not (t_close < t_open and t_close < or_low and price < or_low and price < prev_close and lower_wick_ok and vol_surge_ok and vwap_ok):
+                return None
+            if ext_pct < 0.001 or ext_pct > 0.008:
+                return None
+            # Bearish RSI sweet spot (32-45): avoid oversold bounce (< 32)
+            if rsi < 32.0 or rsi > 45.0:
+                return None
+        else:
+            upper_wick_ok = candle_range <= 0.0 or ((t_high - t_close) <= 0.35 * candle_range)
+            ext_pct = ((price - or_high) / or_high) if or_high > 0 else 0.0
+            vwap_ok = vwap <= 0 or price >= vwap
+            if not (t_close > t_open and t_close > or_high and price > or_high and price > prev_close and upper_wick_ok and vol_surge_ok and vwap_ok):
+                return None
+            if ext_pct < 0.001 or ext_pct > 0.008:
+                return None
+            # Sweet spot RSI (55-68): avoid exhausted overbought spikes (> 68)
+            if rsi < 55.0 or rsi > 68.0:
+                return None
+
+        # Best-value ATM Option pricing
         step = 5.0 if price < 250 else (10.0 if price < 500 else (20.0 if price < 1000 else (50.0 if price < 2500 else (100.0 if price < 5000 else 250.0))))
         strike = round(price / step) * step
         strike_int = int(strike) if float(strike).is_integer() else strike
         expiry_tag = datetime.now(timezone.utc).strftime("%y%b").upper()
-        atm_label = f"{strike_int} CE"
-        option_symbol = f"{sym}{expiry_tag}{strike_int}CE"
+        atm_label = f"{strike_int} {opt_type}"
+        option_symbol = f"{sym}{expiry_tag}{strike_int}{opt_type}"
         option_ltp = round(max(price * 0.028, 5.0), 2)
         total_ce_chg_oi = 0
         total_pe_chg_oi = 0
@@ -165,8 +177,8 @@ def scan_symbol_orb(args_tuple):
             elif bs.get("theoreticalPrice", 0) > 1.0:
                 option_ltp = round(float(bs["theoreticalPrice"]), 2)
             s_int = int(strike_val) if float(strike_val).is_integer() else strike_val
-            atm_label = f"{s_int} CE (Δ {oc_data.get('delta', 0.5):.2f})"
-            option_symbol = f"{sym}{expiry_tag}{s_int}CE"
+            atm_label = f"{s_int} {opt_type} (Δ {oc_data.get('delta', 0.5):.2f})"
+            option_symbol = f"{sym}{expiry_tag}{s_int}{opt_type}"
             total_ce_chg_oi = int(oc_data.get("totalCeChgOi") or 0)
             total_pe_chg_oi = int(oc_data.get("totalPeChgOi") or 0)
             call_oi_wall = oc_data.get("callOiWall")
@@ -178,7 +190,7 @@ def scan_symbol_orb(args_tuple):
         return {
             "symbol": sym,
             "exchange": "NSE",
-            "setups": [f"{range_minutes}m ORB > ₹{or_high:.2f}"],
+            "setups": [f"{range_minutes}m ORB < ₹{or_low:.2f} (PE)"] if is_bearish else [f"{range_minutes}m ORB > ₹{or_high:.2f}"],
             "or_high": round(or_high, 2),
             "or_low": round(or_low, 2),
             "price": price,
@@ -210,13 +222,14 @@ def main():
     ap.add_argument("--min-price", type=int, default=300)
     ap.add_argument("--min-turnover", type=int, default=50000000)
     ap.add_argument("--range-minutes", type=int, default=5)
+    ap.add_argument("--side", type=str, default="BULLISH", help="BULLISH (CE) or BEARISH (PE)")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
 
     syms = [s.strip().upper() for s in args.symbols.split(",") if s.strip()] if args.symbols else load_fo_universe(limit=50)
     hits = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
-        for res in pool.map(scan_symbol_orb, [(s, args.min_price, args.min_turnover, args.range_minutes) for s in syms]):
+        for res in pool.map(scan_symbol_orb, [(s, args.min_price, args.min_turnover, args.range_minutes, args.side) for s in syms]):
             if res is not None:
                 hits.append(res)
 

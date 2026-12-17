@@ -36,7 +36,8 @@ public class MarketMonitorHostedService(
         decimal OptionLtp,
         decimal OptionSl,
         decimal OptionTgt,
-        DateTime ExpiresAtUtc,
+        string OptionType = "CE",
+        DateTime ExpiresAtUtc = default,
         int ConfirmHits = 0);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -229,11 +230,10 @@ public class MarketMonitorHostedService(
                         stoppingToken);
                 }
 
-                if (!niftyRegime.AllowIntradayLongs)
-                {
-                    logger.LogInformation("MarketMonitor paused Intraday longs: {Summary}", niftyRegime.Summary);
-                    continue;
-                }
+                var isBearish = !niftyRegime.AllowIntradayLongs;
+                var scanSide = isBearish ? "BEARISH" : "BULLISH";
+                var optType = isBearish ? "PE" : "CE";
+                var modeBadge = isBearish ? "🔴📉 PUT (PE)" : "🟢📈 CALL (CE)";
 
                 var minVol = activeAccount.Configuration?.IntradayMinVolume > 0
                     ? activeAccount.Configuration.IntradayMinVolume
@@ -255,22 +255,29 @@ public class MarketMonitorHostedService(
                 var monitorTodayStartUtc = TimeZoneInfo.ConvertTimeToUtc(istNow.Date, IstZone);
 
                 var allowMock = activeAccount.TradingMode != TradingMode.Live;
-                var scan = await scanner.ScanPreMarket21EmaAsync(1.0m, 2.5m, minVol, null, stoppingToken, minPrice, foOnly, allowMock);
+                var scan = await scanner.ScanPreMarket21EmaAsync(1.0m, 2.5m, minVol, null, stoppingToken, minPrice, foOnly, allowMock, scanSide);
 
-                // Stage A: READY_AT_21EMA (watch/alert only + enroll into 2.5s Tier-2 Hot Watchlist)
-                foreach (var ready in scan.Signals.Where(s => s.Status == "READY_AT_21EMA"))
+                // Stage A: READY_AT_21EMA / READY_BEAR_AT_21EMA (watch/alert only + enroll into 2.5s Tier-2 Hot Watchlist)
+                var readyStatus = isBearish ? "READY_BEAR_AT_21EMA" : "READY_AT_21EMA";
+                foreach (var ready in scan.Signals.Where(s => s.Status == readyStatus))
                 {
                     var activeKey = $"{today:yyyyMMdd}:EMA21:{ready.Symbol}";
                     if (!_alertedToday.Contains(activeKey))
                     {
                         var buffer = Math.Max(0.25m, Math.Round(ready.SpotPrice * 0.0015m, 2));
-                        var trigger = Math.Round(Math.Max(ready.SpotPrice, ready.Ema21) + buffer, 2);
+                        var trigger = isBearish
+                            ? Math.Round(Math.Min(ready.SpotPrice, ready.Ema21) - buffer, 2)
+                            : Math.Round(Math.Max(ready.SpotPrice, ready.Ema21) + buffer, 2);
+                        var maxChase = isBearish
+                            ? Math.Round(trigger * 0.9935m, 2)
+                            : Math.Round(trigger * 1.0065m, 2);
+
                         _hotWatchlist[ready.Symbol] = new HotWatchItem(
                             Symbol: ready.Symbol,
                             Name: ready.Name,
                             StrategyTag: "EMA21",
                             TriggerPrice: trigger,
-                            MaxChasePrice: Math.Round(trigger * 1.0065m, 2),
+                            MaxChasePrice: maxChase,
                             ReferenceEma21: ready.Ema21,
                             GainPercent: ready.GainPercent,
                             OptionSymbol: ready.OptionSymbol,
@@ -278,61 +285,58 @@ public class MarketMonitorHostedService(
                             OptionLtp: ready.OptionLtp,
                             OptionSl: ready.OptionStopLoss,
                             OptionTgt: ready.OptionTarget,
+                            OptionType: optType,
                             ExpiresAtUtc: DateTime.UtcNow.AddMinutes(25));
                     }
 
-                    var readyKey = $"GRP:{today:yyyyMMdd}:EMA21_READY:{ready.Symbol}";
+                    var readyKey = $"GRP:{today:yyyyMMdd}:EMA21_READY:{optType}:{ready.Symbol}";
                     if (tgBroadcast != null && _alertedToday.Add(readyKey))
                     {
+                        var dirTxt = isBearish ? "breakdown below" : "trigger above";
                         await tgBroadcast.SendToGroupAsync(
-                            $"👀 <b>READY AT 21-EMA (2.5s Hot Watch Active — No Order Yet)</b>\n" +
-                            $"<b>{ready.Symbol}</b> @ ₹{ready.SpotPrice:F2} (21-EMA: ₹{ready.Ema21:F2}, +{ready.GainPercent}%)\n" +
-                            $"Watching every 2.5s (2-poll hold + NIFTY gate) for trigger above ₹{Math.Round(Math.Max(ready.SpotPrice, ready.Ema21) + Math.Max(0.25m, Math.Round(ready.SpotPrice * 0.0015m, 2)), 2):F2}.\n" +
-                            $"ATM Option: {ready.SuggestedAtmOption} (Est. LTP ₹{ready.OptionLtp:F2})",
+                            $"👀 {(isBearish ? "🔴" : "🟢")} <b>READY AT 21-EMA [{optType} Watch — No Order Yet]</b>\n" +
+                            $"<b>{ready.Symbol}</b> @ ₹{ready.SpotPrice:F2} (21-EMA: ₹{ready.Ema21:F2}, {ready.GainPercent:+0.00;-0.00}%)\n" +
+                            $"Watching every 2.5s for {dirTxt} ₹{_hotWatchlist[ready.Symbol].TriggerPrice:F2}.\n" +
+                            $"ATM {optType}: {ready.SuggestedAtmOption} (Est. LTP ₹{ready.OptionLtp:F2})",
                             stoppingToken);
                     }
                 }
 
-                // Stage B: ACTIVE_BUY_AT_21EMA (bounce confirmed -> Telegram + Approval within daily limit)
-                foreach (var sig in scan.Signals.Where(s => s.Status == "ACTIVE_BUY_AT_21EMA"))
+                // Stage B: ACTIVE_BUY_AT_21EMA / ACTIVE_PE_AT_21EMA
+                var activeStatus = isBearish ? "ACTIVE_PE_AT_21EMA" : "ACTIVE_BUY_AT_21EMA";
+                foreach (var sig in scan.Signals.Where(s => s.Status == activeStatus))
                 {
                     var key = $"{today:yyyyMMdd}:EMA21:{sig.Symbol}";
                     if (_alertedToday.Contains(key))
                         continue;
 
-                    // Max chase guard: never buy a 21-EMA bounce that already ran >0.65% above 21-EMA
-                    if (sig.DistanceToEmaPercent > 0.65m)
+                    // Max chase guard: never chase >0.65% past 21-EMA
+                    if ((!isBearish && sig.DistanceToEmaPercent > 0.65m) || (isBearish && sig.DistanceToEmaPercent < -0.65m))
                     {
-                        logger.LogInformation("MarketMonitor skipped {Symbol}: extended +{Dist}% above 21-EMA (max 0.65% chase guard)", sig.Symbol, sig.DistanceToEmaPercent);
+                        logger.LogInformation("MarketMonitor skipped {Symbol}: extended {Dist}% from 21-EMA (max 0.65% chase guard)", sig.Symbol, sig.DistanceToEmaPercent);
                         continue;
                     }
 
                     var news = await scanner.GetStockNewsAsync(sig.Symbol, 24, stoppingToken);
-                    if (news.HasRedFlag)
+                    if (!isBearish && news.HasRedFlag)
                     {
                         _alertedToday.Add(key);
                         logger.LogWarning("MarketMonitor skipped {Symbol} due to news red-flag: {Reason}", sig.Symbol, news.RedFlagReason);
                         continue;
                     }
 
-                    var entryCheck = await scanner.CheckEntryConfirmationAsync(sig.Symbol, sig.Ema21, 1.15m, stoppingToken);
-                    if (string.Equals(entryCheck.Status, "waiting", StringComparison.OrdinalIgnoreCase))
-                    {
-                        logger.LogInformation("MarketMonitor waiting for 5m candle close above 21-EMA for {Symbol}", sig.Symbol);
-                        continue;
-                    }
-
-                    var oc = await scanner.GetOptionChainGreeksAsync(sig.Symbol, sig.SpotPrice, stoppingToken);
+                    var oc = await scanner.GetOptionChainGreeksAsync(sig.Symbol, sig.SpotPrice, stoppingToken, optType);
                     if (oc.HasResistanceWall)
                     {
                         _alertedToday.Add(key);
-                        logger.LogWarning("MarketMonitor skipped {Symbol}: heavy Call OI wall at ₹{Wall} near spot ₹{Spot}", sig.Symbol, oc.CallOiWall, sig.SpotPrice);
+                        var wallVal = isBearish ? oc.PutOiWall : oc.CallOiWall;
+                        logger.LogWarning("MarketMonitor skipped {Symbol} ({OptType}): heavy OI wall at ₹{Wall} near spot ₹{Spot}", sig.Symbol, optType, wallVal, sig.SpotPrice);
                         continue;
                     }
                     if (string.Equals(oc.Source, "upstox-live", StringComparison.OrdinalIgnoreCase) && !oc.BullishOiConfirmed)
                     {
                         _alertedToday.Add(key);
-                        logger.LogInformation("MarketMonitor skipped {Symbol}: bearish live Option Chain OI (CE Chg: {Ce}, PE Chg: {Pe})", sig.Symbol, oc.TotalCeChgOi, oc.TotalPeChgOi);
+                        logger.LogInformation("MarketMonitor skipped {Symbol} ({OptType}): OI not confirming direction (CE Chg: {Ce}, PE Chg: {Pe})", sig.Symbol, optType, oc.TotalCeChgOi, oc.TotalPeChgOi);
                         continue;
                     }
 
@@ -340,26 +344,26 @@ public class MarketMonitorHostedService(
                     var topHeadline = news.Items.FirstOrDefault()?.Title;
                     var newsTag = !string.IsNullOrWhiteSpace(topHeadline) ? $" | News: {topHeadline}" : $" | News: {sig.NewsSentiment}";
                     var ocTag = oc.Pcr.HasValue ? $" | PCR: {oc.Pcr:F2}, Δ: {oc.Delta:F2}" : $" | ATM Δ: {oc.Delta:F2}";
-                    var entryTag = string.Equals(entryCheck.Status, "triggered", StringComparison.OrdinalIgnoreCase)
-                        ? "5m Bounce Confirmed"
-                        : "21-EMA Pullback";
+                    var entryTag = isBearish ? "Bearish 21-EMA Reject (PE)" : "5m Bounce Confirmed (CE)";
 
-                    var slPrice = sig.StopLoss > 0 && sig.StopLoss < sig.SpotPrice
-                        ? Math.Max(sig.StopLoss, Math.Round(sig.SpotPrice * slFactor, 2))
-                        : Math.Round(sig.SpotPrice * slFactor, 2);
+                    var slPrice = Math.Round(sig.SpotPrice * slFactor, 2);
                     var rawTgt = Math.Round(sig.SpotPrice * tgtFactor, 2);
                     var tgtPrice = oc.CallOiWall.HasValue && oc.CallOiWall.Value > sig.SpotPrice
                         ? Math.Min(rawTgt, oc.CallOiWall.Value)
                         : rawTgt;
 
+                    var modeToUse = isBearish ? "Option" : (activeAccount.Configuration?.IntradayInstrumentMode ?? "Auto");
                     var pick = SelectBestInstrument(
-                        activeAccount.Configuration?.IntradayInstrumentMode ?? "Auto",
+                        modeToUse,
                         time, activeAccount.Configuration?.IntradayMaxOrderValue ?? 40000m,
                         sig.Symbol, sig.SpotPrice, slPrice, tgtPrice,
                         sig.OptionSymbol, oc.OptionLtp ?? sig.OptionLtp, sig.OptionStopLoss, sig.OptionTarget, oc);
 
-                    var oiTag = FormatOiChgTag(oc);
-                    var wallTag = oc.CallOiWall.HasValue ? $" | Wall: ₹{oc.CallOiWall.Value:N0}" : "";
+                    var oiTag = FormatOiChgTag(oc, optType);
+                    var relevantWall = isBearish ? oc.PutOiWall : oc.CallOiWall;
+                    var wallTag = relevantWall.HasValue ? $" | {(isBearish ? "Put Support" : "Call Wall")}: ₹{relevantWall.Value:N0}" : "";
+                    var labelTag = isBearish ? "PUT (PE)" : $"CALL (CE) • {pick.Label}";
+
                     var (created, skipNote) = await TryCreateStrategyApprovalAsync(
                         db, approvals, scanner, activeAccount, monitorTodayStartUtc,
                         strategyTag: "EMA21",
@@ -372,28 +376,28 @@ public class MarketMonitorHostedService(
                         entryPrice: pick.Entry,
                         stopLoss: pick.Sl,
                         target: pick.Tgt,
-                        reason: $"[{pick.Label} • {entryTag}] {pick.TargetSymbol} @ ₹{pick.Entry:F2} (Spot: {sig.Symbol} ₹{sig.SpotPrice:F2}, +{sig.GainPercent}%). {pick.Why}{ocTag}{oiTag}{wallTag}{newsTag}",
+                        reason: $"[{labelTag} • {entryTag}] {pick.TargetSymbol} @ ₹{pick.Entry:F2} (Spot: {sig.Symbol} ₹{sig.SpotPrice:F2}, {sig.GainPercent:+0.00;-0.00}%). {pick.Why}{ocTag}{oiTag}{wallTag}{newsTag}",
                         durationSeconds: duration,
                         ct: stoppingToken);
 
                     if (tgBroadcast != null && _alertedToday.Add($"GRP:{key}"))
                     {
                         await tgBroadcast.SendToGroupAsync(
-                            $"💡 <b>StrikeSutra Signal [{pick.Label} • 21-EMA]</b>\n" +
-                            $"<b>{pick.TargetSymbol}</b> @ ₹{pick.Entry:F2} (Spot: {sig.Symbol} ₹{sig.SpotPrice:F2}, +{sig.GainPercent}%)\n" +
+                            $"{modeBadge} <b>StrikeSutra Signal [{entryTag}]</b>\n" +
+                            $"<b>{pick.TargetSymbol}</b> @ ₹{pick.Entry:F2} (Spot: {sig.Symbol} ₹{sig.SpotPrice:F2}, {sig.GainPercent:+0.00;-0.00}%)\n" +
                             $"Setup: {entryTag} | 21-EMA: ₹{sig.Ema21:F2}\n" +
                             $"Ref SL: ₹{pick.Sl:F2} | Ref Target: ₹{pick.Tgt:F2}\n" +
-                            $"ATM: {sig.SuggestedAtmOption} (LTP ₹{(oc.OptionLtp ?? sig.OptionLtp):F2}){ocTag}{oiTag}{wallTag}\n" +
+                            $"ATM {optType}: {sig.SuggestedAtmOption} (LTP ₹{(oc.OptionLtp ?? sig.OptionLtp):F2}){ocTag}{oiTag}{wallTag}\n" +
                             $"<i>{pick.Why}</i>" +
                             (created ? "" : $"\n<i>{skipNote}</i>"),
                             stoppingToken);
                     }
                 }
 
-                // 5-min ORB Breakouts between 09:25 and 11:30 IST (avoid opening noise & afternoon fakeouts)
+                // 5-min ORB Breakouts/Breakdowns between 09:25 and 11:30 IST
                 if (time >= new TimeOnly(9, 25) && time <= new TimeOnly(11, 30))
                 {
-                    var orbHits = await scanner.ScanOrbBreakoutsAsync(null, (int)Math.Max(20, minPrice), 50000000, stoppingToken);
+                    var orbHits = await scanner.ScanOrbBreakoutsAsync(null, (int)Math.Max(20, minPrice), 50000000, stoppingToken, scanSide);
                     foreach (var hit in orbHits.Where(h => !h.NearUpperCircuit && h.Setups.Count > 0))
                     {
                         var orbKey = $"{today:yyyyMMdd}:ORB5M:{hit.Symbol}";
@@ -401,39 +405,25 @@ public class MarketMonitorHostedService(
                             continue;
 
                         var news = await scanner.GetStockNewsAsync(hit.Symbol, 24, stoppingToken);
-                        if (news.HasRedFlag)
+                        if (!isBearish && news.HasRedFlag)
                         {
                             _alertedToday.Add(orbKey);
                             logger.LogWarning("MarketMonitor 5m ORB skipped {Symbol} due to news red-flag: {Reason}", hit.Symbol, news.RedFlagReason);
                             continue;
                         }
 
-                        var orHigh = ParseOrbHigh(hit.Setups);
-                        // Max extension guard: avoid chasing spikes already >0.8% above 5m OR High
-                        if (orHigh.HasValue && orHigh.Value > 0 && ((hit.Price - orHigh.Value) / orHigh.Value) > 0.008m)
-                        {
-                            _alertedToday.Add(orbKey);
-                            logger.LogInformation("MarketMonitor 5m ORB skipped {Symbol}: extended >0.8% above OR High ₹{OrHigh} (LTP ₹{Price})", hit.Symbol, orHigh.Value, hit.Price);
-                            continue;
-                        }
-
-                        var entryCheck = await scanner.CheckEntryConfirmationAsync(hit.Symbol, orHigh, 1.5m, stoppingToken);
-                        if (string.Equals(entryCheck.Status, "waiting", StringComparison.OrdinalIgnoreCase))
-                        {
-                            continue;
-                        }
-
-                        var oc = await scanner.GetOptionChainGreeksAsync(hit.Symbol, hit.Price, stoppingToken);
+                        var oc = await scanner.GetOptionChainGreeksAsync(hit.Symbol, hit.Price, stoppingToken, optType);
                         if (oc.HasResistanceWall)
                         {
                             _alertedToday.Add(orbKey);
-                            logger.LogWarning("MarketMonitor 5m ORB skipped {Symbol}: heavy Call OI wall at ₹{Wall} near spot ₹{Spot}", hit.Symbol, oc.CallOiWall, hit.Price);
+                            var wallVal = isBearish ? oc.PutOiWall : oc.CallOiWall;
+                            logger.LogWarning("MarketMonitor 5m ORB skipped {Symbol} ({OptType}): heavy OI wall at ₹{Wall} near spot ₹{Spot}", hit.Symbol, optType, wallVal, hit.Price);
                             continue;
                         }
                         if (string.Equals(oc.Source, "upstox-live", StringComparison.OrdinalIgnoreCase) && !oc.BullishOiConfirmed)
                         {
                             _alertedToday.Add(orbKey);
-                            logger.LogInformation("MarketMonitor 5m ORB skipped {Symbol}: bearish live Option Chain OI (CE Chg: {Ce}, PE Chg: {Pe})", hit.Symbol, oc.TotalCeChgOi, oc.TotalPeChgOi);
+                            logger.LogInformation("MarketMonitor 5m ORB skipped {Symbol} ({OptType}): OI not confirming direction (CE Chg: {Ce}, PE Chg: {Pe})", hit.Symbol, optType, oc.TotalCeChgOi, oc.TotalPeChgOi);
                             continue;
                         }
 
@@ -444,14 +434,17 @@ public class MarketMonitorHostedService(
                             ? Math.Min(rawTgt, oc.CallOiWall.Value)
                             : rawTgt;
 
+                        var modeToUse = isBearish ? "Option" : (activeAccount.Configuration?.IntradayInstrumentMode ?? "Auto");
                         var pick = SelectBestInstrument(
-                            activeAccount.Configuration?.IntradayInstrumentMode ?? "Auto",
+                            modeToUse,
                             time, activeAccount.Configuration?.IntradayMaxOrderValue ?? 40000m,
                             hit.Symbol, hit.Price, slPrice, tgtPrice,
                             hit.OptionSymbol, oc.OptionLtp ?? hit.OptionLtp ?? 0m, hit.OptionStopLoss ?? 0m, hit.OptionTarget ?? 0m, oc);
 
-                        var oiTag = FormatOiChgTag(oc);
-                        var wallTag = oc.CallOiWall.HasValue ? $" | Wall: ₹{oc.CallOiWall.Value:N0}" : "";
+                        var oiTag = FormatOiChgTag(oc, optType);
+                        var relevantWall = isBearish ? oc.PutOiWall : oc.CallOiWall;
+                        var wallTag = relevantWall.HasValue ? $" | {(isBearish ? "Put Support" : "Call Wall")}: ₹{relevantWall.Value:N0}" : "";
+                        var labelTag = isBearish ? "PUT (PE) • Bearish 5m ORB" : $"CALL (CE) • {pick.Label} • 5m ORB";
 
                         var (created, skipNote) = await TryCreateStrategyApprovalAsync(
                             db, approvals, scanner, activeAccount, monitorTodayStartUtc,
@@ -465,19 +458,19 @@ public class MarketMonitorHostedService(
                             entryPrice: pick.Entry,
                             stopLoss: pick.Sl,
                             target: pick.Tgt,
-                            reason: $"[{pick.Label} • 5m ORB] {pick.TargetSymbol} @ ₹{pick.Entry:F2} ({string.Join(", ", hit.Setups)}, RSI {hit.Rsi}). {pick.Why}{oiTag}{wallTag}",
+                            reason: $"[{labelTag}] {pick.TargetSymbol} @ ₹{pick.Entry:F2} ({string.Join(", ", hit.Setups)}, RSI {hit.Rsi}). {pick.Why}{oiTag}{wallTag}",
                             durationSeconds: duration,
                             ct: stoppingToken);
 
                         if (tgBroadcast != null && _alertedToday.Add($"GRP:{orbKey}"))
                         {
                             await tgBroadcast.SendToGroupAsync(
-                                $"🚀 <b>StrikeSutra Signal [{pick.Label} • 5m ORB]</b>\n" +
+                                $"{modeBadge} <b>StrikeSutra Signal [5m ORB]</b>\n" +
                                 $"<b>{pick.TargetSymbol}</b> @ ₹{pick.Entry:F2} (Spot: {hit.Symbol} ₹{hit.Price:F2}, RSI {hit.Rsi})\n" +
                                 $"Setups: {string.Join(", ", hit.Setups)}\n" +
                                 $"Ref SL: ₹{pick.Sl:F2} | Ref Target: ₹{pick.Tgt:F2}" +
                                 (!string.IsNullOrWhiteSpace(hit.SuggestedAtmOption)
-                                    ? $"\nATM: {hit.SuggestedAtmOption} (LTP ₹{(oc.OptionLtp ?? hit.OptionLtp ?? 0m):F2}, Δ {oc.Delta:F2}){oiTag}{wallTag}"
+                                    ? $"\nATM {optType}: {hit.SuggestedAtmOption} (LTP ₹{(oc.OptionLtp ?? hit.OptionLtp ?? 0m):F2}, Δ {oc.Delta:F2}){oiTag}{wallTag}"
                                     : "") +
                                 $"\n<i>{pick.Why}</i>" +
                                 (created ? "" : $"\n<i>{skipNote}</i>"),
@@ -497,7 +490,10 @@ public class MarketMonitorHostedService(
                         foreach (var kv in quotes)
                         {
                             var q = kv.Value;
-                            if (q.Price < minPrice || q.ChangePercent < 1.0m || q.ChangePercent > 4.5m || q.Volume < minVol)
+                            var dirOk = isBearish
+                                ? (q.ChangePercent <= -1.0m && q.ChangePercent >= -4.5m)
+                                : (q.ChangePercent >= 1.0m && q.ChangePercent <= 4.5m);
+                            if (q.Price < minPrice || !dirOk || q.Volume < minVol)
                                 continue;
 
                             var sbKey = $"{today:yyyyMMdd}:STRONG_BUY:{q.Symbol}";
@@ -505,22 +501,23 @@ public class MarketMonitorHostedService(
                                 continue;
 
                             var news = await scanner.GetStockNewsAsync(q.Symbol, 24, stoppingToken);
-                            if (news.HasRedFlag)
+                            if (!isBearish && news.HasRedFlag)
                             {
                                 _alertedToday.Add(sbKey);
                                 continue;
                             }
 
-                            var oc = await scanner.GetOptionChainGreeksAsync(q.Symbol, q.Price, stoppingToken);
+                            var oc = await scanner.GetOptionChainGreeksAsync(q.Symbol, q.Price, stoppingToken, optType);
                             if (oc.HasResistanceWall)
                             {
                                 _alertedToday.Add(sbKey);
-                                logger.LogWarning("MarketMonitor STRONG_BUY skipped {Symbol}: heavy Call OI wall at ₹{Wall}", q.Symbol, oc.CallOiWall);
+                                var wallVal = isBearish ? oc.PutOiWall : oc.CallOiWall;
+                                logger.LogWarning("MarketMonitor STRONG_BUY skipped {Symbol} ({OptType}): heavy OI wall at ₹{Wall}", q.Symbol, optType, wallVal);
                                 continue;
                             }
                             if (!string.Equals(oc.Source, "upstox-live", StringComparison.OrdinalIgnoreCase) || !oc.BullishOiConfirmed)
                             {
-                                logger.LogInformation("MarketMonitor STRONG_BUY skipped {Symbol}: requires live Upstox F&O option chain with bullish OI (source={Source})", q.Symbol, oc.Source);
+                                logger.LogInformation("MarketMonitor STRONG_BUY skipped {Symbol} ({OptType}): requires live Upstox F&O option chain with confirming OI (source={Source})", q.Symbol, optType, oc.Source);
                                 continue;
                             }
 
@@ -528,29 +525,44 @@ public class MarketMonitorHostedService(
                             var slPrice = Math.Round(q.Price * slFactor, 2);
                             var tgtPrice = Math.Round(q.Price * tgtFactor, 2);
 
-                            var oiTag = FormatOiChgTag(oc);
+                            var strikeStr = oc.AtmStrike > 0
+                                ? (oc.AtmStrike == Math.Floor(oc.AtmStrike) ? ((int)oc.AtmStrike).ToString() : oc.AtmStrike.ToString("0.##"))
+                                : "";
+                            var expiryTag = (oc.ExpiryDate.HasValue
+                                ? oc.ExpiryDate.Value.ToString("yyMMM", System.Globalization.CultureInfo.InvariantCulture)
+                                : DateTime.UtcNow.ToString("yyMMM", System.Globalization.CultureInfo.InvariantCulture)).ToUpperInvariant();
+                            var optSym = !string.IsNullOrEmpty(strikeStr) ? $"{q.Symbol}{expiryTag}{strikeStr}{optType}" : null;
+
+                            var oiTag = FormatOiChgTag(oc, optType);
+                            var targetSym = isBearish && !string.IsNullOrEmpty(optSym) && oc.OptionLtp is > 0 ? optSym : q.Symbol;
+                            var targetExch = isBearish && !string.IsNullOrEmpty(optSym) && oc.OptionLtp is > 0 ? "NFO" : "NSE";
+                            var entryPx = targetExch == "NFO" ? oc.OptionLtp!.Value : q.Price;
+                            var finalSl = targetExch == "NFO" ? Math.Round(entryPx * 0.90m, 2) : slPrice;
+                            var finalTgt = targetExch == "NFO" ? Math.Round(entryPx * 1.20m, 2) : tgtPrice;
+                            var labelTag = isBearish ? "PUT (PE) • Bearish Momentum" : "CALL (CE) • AI STRONG BUY";
+
                             var (created, skipNote) = await TryCreateStrategyApprovalAsync(
                                 db, approvals, scanner, activeAccount, monitorTodayStartUtc,
                                 strategyTag: "STRONG_BUY",
                                 enabled: activeAccount.Configuration?.EnableStrongBuyAutoOrders ?? true,
                                 maxPerDay: activeAccount.Configuration?.StrongBuyMaxOrdersPerDay ?? 2,
                                 underlyingSymbol: q.Symbol,
-                                symbol: q.Symbol,
-                                exchange: "NSE",
+                                symbol: targetSym,
+                                exchange: targetExch,
                                 companyName: q.Symbol,
-                                entryPrice: q.Price,
-                                stopLoss: slPrice,
-                                target: tgtPrice,
-                                reason: $"[EQUITY • AI STRONG BUY] {q.Symbol} (+{q.ChangePercent:F2}%) confirmed 5m momentum & volume surge (Δ {oc.Delta:F2}){oiTag}.",
+                                entryPrice: entryPx,
+                                stopLoss: finalSl,
+                                target: finalTgt,
+                                reason: $"[{labelTag}] {targetSym} @ ₹{entryPx:F2} (Spot: {q.Symbol} ₹{q.Price:F2}, {q.ChangePercent:+0.00;-0.00}%, Δ {oc.Delta:F2}){oiTag}.",
                                 durationSeconds: duration,
                                 ct: stoppingToken);
 
                             if (tgBroadcast != null && _alertedToday.Add($"GRP:{sbKey}"))
                             {
                                 await tgBroadcast.SendToGroupAsync(
-                                    $"🔥 <b>StrikeSutra AI STRONG BUY</b>\n" +
-                                    $"<b>{q.Symbol}</b> @ ₹{q.Price:F2} (+{q.ChangePercent:F2}%)\n" +
-                                    $"Ref SL: ₹{slPrice:F2} | Ref Target: ₹{tgtPrice:F2} | ATM Δ: {oc.Delta:F2}{oiTag}" +
+                                    $"{modeBadge} <b>StrikeSutra AI Momentum [{optType}]</b>\n" +
+                                    $"<b>{targetSym}</b> @ ₹{entryPx:F2} (Spot: {q.Symbol} ₹{q.Price:F2}, {q.ChangePercent:+0.00;-0.00}%)\n" +
+                                    $"Ref SL: ₹{finalSl:F2} | Ref Target: ₹{finalTgt:F2} | ATM Δ: {oc.Delta:F2}{oiTag}" +
                                     (created ? "" : $"\n<i>{skipNote}</i>"),
                                     stoppingToken);
                             }
@@ -612,7 +624,13 @@ public class MarketMonitorHostedService(
                 {
                     if (!_hotWatchlist.TryGetValue(sym, out var item))
                         continue;
-                    if (ltp >= item.TriggerPrice && ltp <= item.MaxChasePrice)
+                    var isPut = string.Equals(item.OptionType, "PE", StringComparison.OrdinalIgnoreCase);
+                    var inTriggerZone = isPut
+                        ? (ltp <= item.TriggerPrice && ltp >= item.MaxChasePrice)
+                        : (ltp >= item.TriggerPrice && ltp <= item.MaxChasePrice);
+                    var overChased = isPut ? (ltp < item.MaxChasePrice) : (ltp > item.MaxChasePrice);
+
+                    if (inTriggerZone)
                     {
                         var hits = item.ConfirmHits + 1;
                         if (hits >= 2)
@@ -620,36 +638,30 @@ public class MarketMonitorHostedService(
                         else
                             _hotWatchlist[sym] = item with { ConfirmHits = hits };
                     }
-                    else if (ltp > item.MaxChasePrice)
+                    else if (overChased)
                     {
                         _hotWatchlist.Remove(sym); // already ran too far, drop chase
                     }
                     else if (item.ConfirmHits > 0)
                     {
-                        _hotWatchlist[sym] = item with { ConfirmHits = 0 }; // fell back below trigger
+                        _hotWatchlist[sym] = item with { ConfirmHits = 0 }; // fell back outside trigger
                     }
                 }
 
                 if (triggered.Count == 0)
                     continue;
 
-                // Require NIFTY 50 regime NOT bearish before firing any HotWatch BUY
                 var regime = await scanner.GetNiftyRegimeAsync(stoppingToken);
-                if (!regime.AllowIntradayLongs)
-                {
-                    logger.LogInformation("HotWatch paused: {Summary}", regime.Summary);
-                    continue;
-                }
-
                 var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
                 var approvals = scope.ServiceProvider.GetRequiredService<ITradeApprovalService>();
                 var tgBroadcast = scope.ServiceProvider.GetService<TradingPlatform.Application.Interfaces.Notifications.ITelegramAlertService>();
 
                 var activeAccount = await db.TradingAccounts
                     .Include(a => a.Configuration)
-                    .Include(a => a.BrokerConnection)
+                    .Include(a => a.BrokerConnection).ThenInclude(b => b.BrokerProvider)
                     .Where(a => a.IsActive && a.BrokerConnection.IsActive)
                     .OrderByDescending(a => a.TradingMode == TradingMode.Live)
+                    .ThenByDescending(a => a.BrokerConnection.BrokerProvider != null && a.BrokerConnection.BrokerProvider.Code == BrokerCode.Zerodha)
                     .FirstOrDefaultAsync(stoppingToken);
 
                 if (activeAccount == null || activeAccount.Configuration?.KillSwitchActive == true)
@@ -669,21 +681,28 @@ public class MarketMonitorHostedService(
 
                 foreach (var (item, ltp) in triggered)
                 {
+                    var isPut = string.Equals(item.OptionType, "PE", StringComparison.OrdinalIgnoreCase);
+                    if (isPut && regime.AllowIntradayLongs)
+                        continue; // Regime flipped bullish, skip stale PE watch
+                    if (!isPut && !regime.AllowIntradayLongs)
+                        continue; // Regime flipped bearish, skip stale CE watch
+
                     _hotWatchlist.Remove(item.Symbol);
                     var key = $"{today:yyyyMMdd}:{item.StrategyTag}:{item.Symbol}";
                     if (_alertedToday.Contains(key))
                         continue;
 
-                    var oc = await scanner.GetOptionChainGreeksAsync(item.Symbol, ltp, stoppingToken);
+                    var oc = await scanner.GetOptionChainGreeksAsync(item.Symbol, ltp, stoppingToken, item.OptionType);
                     if (oc.HasResistanceWall)
                     {
                         _alertedToday.Add(key);
-                        logger.LogWarning("HotWatch skipped {Symbol}: heavy Call OI wall at ₹{Wall}", item.Symbol, oc.CallOiWall);
+                        var wallVal = isPut ? oc.PutOiWall : oc.CallOiWall;
+                        logger.LogWarning("HotWatch skipped {Symbol} ({OptType}): heavy OI wall at ₹{Wall}", item.Symbol, item.OptionType, wallVal);
                         continue;
                     }
                     if (string.Equals(oc.Source, "upstox-live", StringComparison.OrdinalIgnoreCase) && !oc.BullishOiConfirmed)
                     {
-                        logger.LogInformation("HotWatch deferred {Symbol}: bearish live Option Chain OI", item.Symbol);
+                        logger.LogInformation("HotWatch deferred {Symbol} ({OptType}): live Option Chain OI not confirming", item.Symbol, item.OptionType);
                         continue;
                     }
 
@@ -704,16 +723,21 @@ public class MarketMonitorHostedService(
                     var expiryTag = (oc.ExpiryDate.HasValue
                         ? oc.ExpiryDate.Value.ToString("yyMMM", System.Globalization.CultureInfo.InvariantCulture)
                         : DateTime.UtcNow.ToString("yyMMM", System.Globalization.CultureInfo.InvariantCulture)).ToUpperInvariant();
-                    var matchedOptSym = !string.IsNullOrEmpty(strikeStr) ? $"{item.Symbol}{expiryTag}{strikeStr}CE" : item.OptionSymbol;
+                    var matchedOptSym = !string.IsNullOrEmpty(strikeStr) ? $"{item.Symbol}{expiryTag}{strikeStr}{item.OptionType}" : item.OptionSymbol;
 
+                    var modeToUse = isPut ? "Option" : (activeAccount.Configuration?.IntradayInstrumentMode ?? "Auto");
                     var pick = SelectBestInstrument(
-                        activeAccount.Configuration?.IntradayInstrumentMode ?? "Auto",
+                        modeToUse,
                         time, activeAccount.Configuration?.IntradayMaxOrderValue ?? 40000m,
                         item.Symbol, ltp, slPrice, tgtPrice,
                         matchedOptSym, liveOptLtp, 0m, 0m, oc);
 
-                    var oiTag = FormatOiChgTag(oc);
-                    var wallTag = oc.CallOiWall.HasValue ? $" | Wall: ₹{oc.CallOiWall.Value:N0}" : "";
+                    var oiTag = FormatOiChgTag(oc, item.OptionType);
+                    var relevantWall = isPut ? oc.PutOiWall : oc.CallOiWall;
+                    var wallTag = relevantWall.HasValue ? $" | {(isPut ? "Put Support" : "Call Wall")}: ₹{relevantWall.Value:N0}" : "";
+                    var labelTag = isPut ? "PUT (PE) • Instant 2.5s Breakdown" : $"CALL (CE) • {pick.Label} • Instant 2.5s Bounce";
+                    var modeBadge = isPut ? "🔴📉 PUT (PE)" : "🟢📈 CALL (CE)";
+
                     var (created, skipNote) = await TryCreateStrategyApprovalAsync(
                         db, approvals, scanner, activeAccount, monitorTodayStartUtc,
                         strategyTag: item.StrategyTag,
@@ -726,14 +750,14 @@ public class MarketMonitorHostedService(
                         entryPrice: pick.Entry,
                         stopLoss: pick.Sl,
                         target: pick.Tgt,
-                        reason: $"[{pick.Label} • Instant 2.5s Bounce] {pick.TargetSymbol} @ ₹{pick.Entry:F2} (Spot: {item.Symbol} ₹{ltp:F2}, crossed ₹{item.TriggerPrice:F2}). {pick.Why}{oiTag}{wallTag}",
+                        reason: $"[{labelTag}] {pick.TargetSymbol} @ ₹{pick.Entry:F2} (Spot: {item.Symbol} ₹{ltp:F2}, crossed ₹{item.TriggerPrice:F2}). {pick.Why}{oiTag}{wallTag}",
                         durationSeconds: duration,
                         ct: stoppingToken);
 
                     if (tgBroadcast != null && _alertedToday.Add($"GRP:{key}"))
                     {
                         await tgBroadcast.SendToGroupAsync(
-                            $"⚡ <b>StrikeSutra Instant Trigger [{pick.Label} • {item.StrategyTag}]</b>\n" +
+                            $"⚡ {modeBadge} <b>Instant Trigger [{item.StrategyTag}]</b>\n" +
                             $"<b>{pick.TargetSymbol}</b> @ ₹{pick.Entry:F2} (Spot: {item.Symbol} ₹{ltp:F2}, crossed ₹{item.TriggerPrice:F2})\n" +
                             $"Ref SL: ₹{pick.Sl:F2} | Ref Target: ₹{pick.Tgt:F2}{oiTag}{wallTag}\n" +
                             $"<i>{pick.Why}</i>" +
@@ -791,7 +815,7 @@ public class MarketMonitorHostedService(
         return TimeSpan.FromSeconds(waitSec);
     }
 
-    private static string FormatOiChgTag(OptionChainGreeksDto oc)
+    private static string FormatOiChgTag(OptionChainGreeksDto oc, string optionType = "CE")
     {
         var isLive = string.Equals(oc.Source, "nse-live", StringComparison.OrdinalIgnoreCase)
             || string.Equals(oc.Source, "upstox-live", StringComparison.OrdinalIgnoreCase)
@@ -801,7 +825,7 @@ public class MarketMonitorHostedService(
 
         var ceL = oc.TotalCeChgOi / 100000m;
         var peL = oc.TotalPeChgOi / 100000m;
-        var badge = oc.BullishOiConfirmed ? " ✅" : "";
+        var badge = oc.BullishOiConfirmed ? (string.Equals(optionType, "PE", StringComparison.OrdinalIgnoreCase) ? " ✅ PE Bearish OI" : " ✅ CE Bullish OI") : "";
         return $" | CE Chg: {ceL:+0.00;-0.00;0.00}L / PE Chg: {peL:+0.00;-0.00;0.00}L{badge}";
     }
 

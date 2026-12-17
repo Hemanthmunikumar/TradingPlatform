@@ -40,7 +40,8 @@ public record PreMarketScanResponse(
     int HitCount,
     IReadOnlyList<PreMarket21EmaSignalDto> Signals,
     decimal StopLossPercent = 2.5m,
-    decimal TargetPercent = 10.0m
+    decimal TargetPercent = 10.0m,
+    string Side = "BULLISH"
 );
 
 public record IndiaOrbHitDto(
@@ -216,13 +217,15 @@ public interface IIndiaDayTraderService
         CancellationToken ct = default,
         decimal minPrice = 0m,
         bool foOnly = false,
-        bool allowMockFallback = true);
+        bool allowMockFallback = true,
+        string side = "BULLISH");
 
     Task<IReadOnlyList<IndiaOrbHitDto>> ScanOrbBreakoutsAsync(
         string? symbols = null,
         int minPrice = 20,
         long minTurnover = 50000000,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        string side = "BULLISH");
 
     Task<IReadOnlyList<IndiaInsiderDealDto>> GetInsiderDealsAsync(
         int limit = 20,
@@ -258,7 +261,8 @@ public interface IIndiaDayTraderService
     Task<OptionChainGreeksDto> GetOptionChainGreeksAsync(
         string symbol,
         decimal spotPrice = 0m,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        string optionType = "CE");
 
     Task<IReadOnlyDictionary<string, LiveMarketQuoteDto>> GetLiveQuotesAsync(
         IEnumerable<string> symbols,
