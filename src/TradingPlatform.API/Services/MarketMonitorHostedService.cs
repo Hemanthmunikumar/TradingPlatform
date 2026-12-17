@@ -735,7 +735,8 @@ public class MarketMonitorHostedService(
                     var oiTag = FormatOiChgTag(oc, item.OptionType);
                     var relevantWall = isPut ? oc.PutOiWall : oc.CallOiWall;
                     var wallTag = relevantWall.HasValue ? $" | {(isPut ? "Put Support" : "Call Wall")}: ₹{relevantWall.Value:N0}" : "";
-                    var labelTag = isPut ? "PUT (PE) • Instant 2.5s Breakdown" : $"CALL (CE) • {pick.Label} • Instant 2.5s Bounce";
+                    var stratLabel = item.StrategyTag == "ORB5M" ? "5m ORB" : "21-EMA";
+                    var labelTag = isPut ? $"PUT (PE) • {stratLabel} • Instant 2.5s Breakdown" : $"CALL (CE) • {stratLabel} • {pick.Label} • Instant 2.5s Bounce";
                     var modeBadge = isPut ? "🔴📉 PUT (PE)" : "🟢📈 CALL (CE)";
 
                     var (created, skipNote) = await TryCreateStrategyApprovalAsync(
