@@ -67,7 +67,7 @@ def fetch_nifty_regime():
             raise ValueError("Empty chart result")
         meta = chart[0].get("meta", {})
         price = float(meta.get("regularMarketPrice") or 0.0)
-        prev_close = float(meta.get("chartPreviousClose") or meta.get("previousClose") or 0.0)
+        prev_close = float(meta.get("previousClose") or meta.get("chartPreviousClose") or 0.0)
         closes = [
             float(c)
             for c in chart[0].get("indicators", {}).get("quote", [{}])[0].get("close", [])

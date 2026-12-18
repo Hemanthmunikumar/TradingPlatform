@@ -111,7 +111,9 @@ def scan_symbol_orb(args_tuple):
             return None
 
         if prev_close <= 0:
-            prev_close = float(meta.get("chartPreviousClose") or meta.get("previousClose") or day_bars[0][1])
+            prior_bars = [b for b in bars if b[0].date() < latest_day]
+            prior_close = prior_bars[-1][4] if prior_bars else 0.0
+            prev_close = float(meta.get("previousClose") or prior_close or meta.get("chartPreviousClose") or day_bars[0][1])
 
         # Compute intraday VWAP from today's 5m bars
         tpv = sum(((b[2] + b[3] + b[4]) / 3.0) * b[5] for b in day_bars if b[5] > 0)

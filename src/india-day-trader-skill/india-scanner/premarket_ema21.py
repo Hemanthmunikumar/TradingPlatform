@@ -12,7 +12,7 @@ import urllib.request
 import urllib.parse
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 POSITIVE_NEWS_KW = (
     "profit", "order", "win", "surge", "jump", "dividend", "upgrade",
@@ -146,7 +146,7 @@ def fetch_single_chart_quote(symbol: str) -> tuple[str, dict | None, list[dict]]
                 return symbol, None, []
             meta = chart[0].get("meta", {})
             price = float(meta.get("regularMarketPrice") or 0.0)
-            prev_close = float(meta.get("chartPreviousClose") or meta.get("previousClose") or 0.0)
+            prev_close = float(meta.get("previousClose") or 0.0)
             high = float(meta.get("regularMarketDayHigh") or price)
             low = float(meta.get("regularMarketDayLow") or price)
             vol = int(meta.get("regularMarketVolume") or 0)
@@ -171,6 +171,11 @@ def fetch_single_chart_quote(symbol: str) -> tuple[str, dict | None, list[dict]]
                 })
             if price <= 0 and ohlcv:
                 price = ohlcv[-1]["close"]
+            if prev_close <= 0 and ohlcv:
+                ist_tz = timezone(timedelta(hours=5, minutes=30))
+                latest_d = datetime.fromtimestamp(ohlcv[-1]["ts"], tz=ist_tz).date()
+                prior = [b["close"] for b in ohlcv if datetime.fromtimestamp(b["ts"], tz=ist_tz).date() < latest_d]
+                prev_close = prior[-1] if prior else float(meta.get("chartPreviousClose") or 0.0)
             gain_pct = round(((price - prev_close) / prev_close) * 100.0, 2) if prev_close > 0 else 0.0
             mkt_ts = meta.get("regularMarketTime")
             mkt_iso = (

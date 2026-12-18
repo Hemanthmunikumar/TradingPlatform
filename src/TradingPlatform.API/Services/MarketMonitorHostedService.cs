@@ -207,12 +207,12 @@ public class MarketMonitorHostedService(
                 if (activeAccount == null || (activeAccount.Configuration?.KillSwitchActive ?? false))
                     continue;
 
-                // Optional Time-of-Day Momentum Window Gate (09:30-11:15 & 13:45-14:45 IST)
+                // Optional Time-of-Day Momentum Window Gate (09:30-11:15 & 13:30-14:30 IST)
                 var timeWindowEnabled = activeAccount.Configuration?.IntradayTimeWindowEnabled ?? true;
                 if (timeWindowEnabled)
                 {
                     var inMorning = time >= new TimeOnly(9, 30) && time <= new TimeOnly(11, 15);
-                    var inAfternoon = time >= new TimeOnly(13, 45) && time <= new TimeOnly(14, 45);
+                    var inAfternoon = time >= new TimeOnly(13, 30) && time <= new TimeOnly(14, 30);
                     if (!inMorning && !inAfternoon)
                         continue;
                 }

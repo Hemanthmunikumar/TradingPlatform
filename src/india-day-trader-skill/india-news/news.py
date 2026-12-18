@@ -408,6 +408,12 @@ def parse_nse_rss(data, names):
     return out
 
 
+NON_FINANCIAL_NOISE = re.compile(
+    r"\b(?:trailer|premiere|episode|season\s+\d+|mgm\+|netflix|amazon\s+prime|hotstar|box\s+office|movie\s+review|web\s+series)\b",
+    re.I,
+)
+
+
 def parse_gnews(data, symbol):
     """Google News RSS -> items. Titles end in " - Publisher"; that goes to "publisher"."""
     try:
@@ -420,6 +426,8 @@ def parse_gnews(data, symbol):
         publisher = _text(it, "source")
         if publisher and title.endswith(" - " + publisher):
             title = title[:-(len(publisher) + 3)].rstrip()
+        if NON_FINANCIAL_NOISE.search(title):
+            continue
         link = _text(it, "link")
         guid = _text(it, "guid") or link
         out.append({"id": "gn:" + guid, "source": "Google News", "kind": "headline",
@@ -519,7 +527,7 @@ def collect(fetcher, watch, state, now, hours=48, nse=True, headlines=True, rss=
         days = max(1, min(30, int(math.ceil(hours / 24.0))))
         for t in sorted(watch):
             company = short_name(names.get(t)) if names.get(t) else None
-            query = '"%s"' % company if company else '"%s" NSE share' % t
+            query = '"%s" (NSE OR BSE OR stock OR share OR results)' % company if company else '"%s" (NSE OR BSE OR stock OR share)' % t
             url = GNEWS % urllib.parse.quote_plus("%s when:%dd" % (query, days))
             try:
                 items += parse_gnews(fetcher.get(url, "gnews-%s.xml" % t), t)
