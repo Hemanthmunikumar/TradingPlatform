@@ -1278,8 +1278,8 @@ public class IndiaDayTraderService(
             decimal? pcr = totalCeOi > 0 ? Math.Round((decimal)totalPeOi / totalCeOi, 2) : chainPcr;
             decimal? chgOiPcr = totalCeChg > 0 ? Math.Round((decimal)totalPeChg / totalCeChg, 2) : null;
             var oiConfirmed = isPut
-                ? ((totalCeChg > 0 && totalPeChg <= 0) || (totalCeChg > 0 && totalPeChg > 0 && totalCeChg >= totalPeChg))
-                : ((totalPeChg > 0 && totalCeChg <= 0) || (totalPeChg > 0 && totalCeChg > 0 && totalPeChg >= totalCeChg));
+                ? ((totalCeChg > 0 && totalPeChg <= 0) || (totalCeChg > 0 && totalPeChg > 0 && totalCeChg >= totalPeChg * 1.25m))
+                : ((totalPeChg > 0 && totalCeChg <= 0) || (totalPeChg > 0 && totalCeChg > 0 && totalPeChg >= totalCeChg * 1.25m));
             var hasWall = isPut
                 ? (putWall.HasValue && liveSpot > 0 && ((liveSpot - putWall.Value) / liveSpot) <= 0.006m && bestPeOi > bestCeOi * 1.8m && bestPeChg >= 0)
                 : (callWall.HasValue && liveSpot > 0 && ((callWall.Value - liveSpot) / liveSpot) <= 0.006m && bestCeOi > bestPeOi * 1.8m && bestCeChg >= 0);

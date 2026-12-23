@@ -31,7 +31,7 @@ def fetch_nifty_regime():
             ema21 = round(compute_ema(closes[-40:], 21), 2)
             chg_pct = round(((price - prev_close) / prev_close) * 100.0, 2) if prev_close > 0 else 0.0
             ts_iso = u_bars[-1][0].astimezone(timezone.utc).isoformat()
-            if chg_pct <= -0.40 and price < ema21:
+            if chg_pct <= -0.40 or (chg_pct <= -0.20 and price < ema21):
                 regime, allow_intraday = "BEARISH", False
                 summary = f"NIFTY 50 is bearish ({chg_pct:+.2f}%, below 5m 21-EMA {ema21}). Intraday longs paused."
             elif chg_pct >= 0.15 and price >= ema21:
@@ -85,7 +85,7 @@ def fetch_nifty_regime():
             else datetime.now(timezone.utc).isoformat()
         )
 
-        if chg_pct <= -0.40 and price < ema21:
+        if chg_pct <= -0.40 or (chg_pct <= -0.20 and price < ema21):
             regime = "BEARISH"
             allow_intraday = False
             summary = f"NIFTY 50 is bearish ({chg_pct:+.2f}%, below 5m 21-EMA {ema21}). Intraday longs paused."

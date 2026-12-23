@@ -198,7 +198,7 @@ def analyze(symbol, spot_override=0.0):
     chg_oi_pcr = round(total_pe_chg_oi / total_ce_chg_oi, 2) if total_ce_chg_oi > 0 else None
     bullish_oi_confirmed = (
         (total_pe_chg_oi > 0 and total_ce_chg_oi <= 0)
-        or (total_pe_chg_oi > 0 and total_ce_chg_oi > 0 and total_pe_chg_oi >= total_ce_chg_oi)
+        or (total_pe_chg_oi > 0 and total_ce_chg_oi > 0 and total_pe_chg_oi >= total_ce_chg_oi * 1.25)
     )
     option_liquid = (
         source == "nse-live"

@@ -391,15 +391,30 @@ def main():
         prev_bar = ohlcv[-2] if len(ohlcv) >= 2 else last_bar
         prev_prev_bar = ohlcv[-3] if len(ohlcv) >= 3 else prev_bar
 
-        # Intraday VWAP filter (today's bars only)
+        # Intraday VWAP & afternoon day-extreme exhaustion guard (today's bars only)
         vwap = 0.0
+        day_high = float(q.get("high") or price)
+        day_low = float(q.get("low") or price)
+        is_afternoon = False
         if ohlcv and ohlcv[-1].get("ts", 0) > 0:
+            ist_tz = timezone(timedelta(hours=5, minutes=30))
+            last_dt_ist = datetime.fromtimestamp(ohlcv[-1]["ts"], tz=ist_tz)
+            is_afternoon = (last_dt_ist.hour, last_dt_ist.minute) >= (13, 0)
             latest_day_utc = datetime.fromtimestamp(ohlcv[-1]["ts"], tz=timezone.utc).date()
             today_bars = [b for b in ohlcv if b.get("ts", 0) > 0 and datetime.fromtimestamp(b["ts"], tz=timezone.utc).date() == latest_day_utc and b["volume"] > 0]
+            if today_bars:
+                day_high = max(day_high, max(b["high"] for b in today_bars))
+                day_low = min(day_low, min(b["low"] for b in today_bars))
             tot_v = sum(b["volume"] for b in today_bars)
             if tot_v > 0:
                 vwap = sum(((b["high"] + b["low"] + b["close"]) / 3.0) * b["volume"] for b in today_bars) / tot_v
         vwap_ok = vwap <= 0.0 or (price <= vwap if is_bearish else price >= vwap)
+        not_exhausted = True
+        if is_afternoon:
+            if is_bearish and day_low > 0:
+                not_exhausted = ((price - day_low) / day_low) * 100.0 > 0.30
+            elif not is_bearish and day_high > 0:
+                not_exhausted = ((day_high - price) / day_high) * 100.0 > 0.30
 
         bounce_buffer = max(0.20, round(price * 0.0005, 2))
         prev_range = max(prev_bar["high"] - prev_bar["low"], 0.0)
@@ -426,9 +441,9 @@ def main():
                 and prev_wick_ok
             )
             crossed_prev_pullback = price <= (ema21 - bounce_buffer) and (prev_bar["high"] >= ema21 * 0.9965 or touched_ema_zone)
-            if rotation_zone and htf_15m_ok and vwap_ok and reject_candle and volume_bounce and crossed_prev_pullback:
+            if rotation_zone and htf_15m_ok and vwap_ok and not_exhausted and reject_candle and volume_bounce and crossed_prev_pullback:
                 status = "ACTIVE_PE_AT_21EMA"
-            elif rotation_zone and htf_15m_ok and vwap_ok and is_pulling_back:
+            elif rotation_zone and htf_15m_ok and vwap_ok and not_exhausted and is_pulling_back:
                 status = "READY_BEAR_AT_21EMA"
             else:
                 status = "MONITORING_PULLBACK"
@@ -447,9 +462,9 @@ def main():
                 and prev_wick_ok
             )
             crossed_prev_pullback = price >= (ema21 + bounce_buffer) and (prev_bar["low"] <= ema21 * 1.0035 or touched_ema_zone)
-            if rotation_zone and htf_15m_ok and vwap_ok and bullish_candle and volume_bounce and crossed_prev_pullback:
+            if rotation_zone and htf_15m_ok and vwap_ok and not_exhausted and bullish_candle and volume_bounce and crossed_prev_pullback:
                 status = "ACTIVE_BUY_AT_21EMA"
-            elif rotation_zone and htf_15m_ok and vwap_ok and is_pulling_back:
+            elif rotation_zone and htf_15m_ok and vwap_ok and not_exhausted and is_pulling_back:
                 status = "READY_AT_21EMA"
             else:
                 status = "MONITORING_PULLBACK"
