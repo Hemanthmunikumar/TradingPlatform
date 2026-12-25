@@ -98,8 +98,8 @@ public class MarketMonitorHostedService(
                     }
                 }
 
-                // Run only on weekdays
-                if (istNow.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
+                // Run only on weekdays and non-holidays
+                if (istNow.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday || IsNseHoliday(today))
                     continue;
 
                 var time = TimeOnly.FromDateTime(istNow);
@@ -219,6 +219,16 @@ public class MarketMonitorHostedService(
 
                 // Always-on NIFTY 50 Market-Regime Gate for Intraday longs
                 var niftyRegime = await scanner.GetNiftyRegimeAsync(stoppingToken);
+                if (time >= new TimeOnly(9, 20) && niftyRegime.Price > 0)
+                {
+                    var niftyIstDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(niftyRegime.Timestamp, IstZone));
+                    if (niftyIstDate < today)
+                    {
+                        if (_alertedToday.Add($"HOLIDAY:{today:yyyyMMdd}"))
+                            logger.LogInformation("MarketMonitor: NSE appears closed today ({Today}; NIFTY last bar {BarDate}). Skipping intraday scans.", today, niftyIstDate);
+                        continue;
+                    }
+                }
                 var tgBroadcast = scope.ServiceProvider.GetService<TradingPlatform.Application.Interfaces.Notifications.ITelegramAlertService>();
                 var regimeKey = $"{today:yyyyMMdd}:REGIME:{niftyRegime.Regime}";
                 if (tgBroadcast != null && _alertedToday.Add(regimeKey))
@@ -358,6 +368,11 @@ public class MarketMonitorHostedService(
                         time, activeAccount.Configuration?.IntradayMaxOrderValue ?? 40000m,
                         sig.Symbol, sig.SpotPrice, slPrice, tgtPrice,
                         sig.OptionSymbol, oc.OptionLtp ?? sig.OptionLtp, sig.OptionStopLoss, sig.OptionTarget, oc);
+                    if (pick.Label == "SKIP")
+                    {
+                        logger.LogInformation("MarketMonitor skipped {Symbol} ({OptType}): {Reason}", sig.Symbol, optType, pick.Why);
+                        continue;
+                    }
 
                     var oiTag = FormatOiChgTag(oc, optType);
                     var relevantWall = isBearish ? oc.PutOiWall : oc.CallOiWall;
@@ -440,6 +455,11 @@ public class MarketMonitorHostedService(
                             time, activeAccount.Configuration?.IntradayMaxOrderValue ?? 40000m,
                             hit.Symbol, hit.Price, slPrice, tgtPrice,
                             hit.OptionSymbol, oc.OptionLtp ?? hit.OptionLtp ?? 0m, hit.OptionStopLoss ?? 0m, hit.OptionTarget ?? 0m, oc);
+                        if (pick.Label == "SKIP")
+                        {
+                            logger.LogInformation("MarketMonitor 5m ORB skipped {Symbol} ({OptType}): {Reason}", hit.Symbol, optType, pick.Why);
+                            continue;
+                        }
 
                         var oiTag = FormatOiChgTag(oc, optType);
                         var relevantWall = isBearish ? oc.PutOiWall : oc.CallOiWall;
@@ -485,7 +505,7 @@ public class MarketMonitorHostedService(
                     var sbSlot = $"{today:yyyyMMdd}:SB_SLOT:{istNow.Hour:D2}{istNow.Minute / 10}";
                     if (_alertedToday.Add(sbSlot))
                     {
-                        var sbUniverse = LoadFoUniverse(40);
+                        var sbUniverse = LoadFoUniverse(int.MaxValue);
                         var quotes = await scanner.GetLiveQuotesAsync(sbUniverse, stoppingToken);
                         foreach (var kv in quotes)
                         {
@@ -493,7 +513,9 @@ public class MarketMonitorHostedService(
                             var dirOk = isBearish
                                 ? (q.ChangePercent <= -1.0m && q.ChangePercent >= -4.5m)
                                 : (q.ChangePercent >= 1.0m && q.ChangePercent <= 4.5m);
-                            if (q.Price < minPrice || !dirOk || q.Volume < minVol)
+                            var vwapOk = q.Vwap <= 0 || (isBearish ? q.Price <= q.Vwap : q.Price >= q.Vwap);
+                            var rsiOk = q.Rsi14 <= 0 || (isBearish ? (q.Rsi14 >= 28m && q.Rsi14 <= 48m) : (q.Rsi14 >= 52m && q.Rsi14 <= 72m));
+                            if (q.Price < minPrice || !dirOk || q.Volume < minVol || !vwapOk || !rsiOk)
                                 continue;
 
                             var sbKey = $"{today:yyyyMMdd}:STRONG_BUY:{q.Symbol}";
@@ -731,6 +753,11 @@ public class MarketMonitorHostedService(
                         time, activeAccount.Configuration?.IntradayMaxOrderValue ?? 40000m,
                         item.Symbol, ltp, slPrice, tgtPrice,
                         matchedOptSym, liveOptLtp, 0m, 0m, oc);
+                    if (pick.Label == "SKIP")
+                    {
+                        logger.LogInformation("HotWatch skipped {Symbol} ({OptType}): {Reason}", item.Symbol, item.OptionType, pick.Why);
+                        continue;
+                    }
 
                     var oiTag = FormatOiChgTag(oc, item.OptionType);
                     var relevantWall = isPut ? oc.PutOiWall : oc.CallOiWall;
@@ -773,6 +800,13 @@ public class MarketMonitorHostedService(
             }
         }
     }
+
+    private static bool IsNseHoliday(DateOnly d) =>
+        (d.Month == 12 && d.Day == 25) // Christmas
+        || (d.Month == 1 && d.Day == 26) // Republic Day
+        || (d.Month == 5 && d.Day == 1) // Maharashtra Day
+        || (d.Month == 8 && d.Day == 15) // Independence Day
+        || (d.Month == 10 && d.Day == 2); // Gandhi Jayanti
 
     private static string[] LoadFoUniverse(int limit)
     {
@@ -865,15 +899,23 @@ public class MarketMonitorHostedService(
         var optSl = Math.Round(optionLtp * 0.90m, 2);
         var optTgt = Math.Round(optionLtp * 1.20m, 2);
 
+        var isLiveOi = string.Equals(oc.Source, "nse-live", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(oc.Source, "upstox-live", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(oc.Source, "kite-live", StringComparison.OrdinalIgnoreCase);
+
         if (normMode.Equals("Option", StringComparison.OrdinalIgnoreCase))
+        {
+            if (isLiveOi && (!oc.OptionLiquid || oc.IvPercent > 40m))
+            {
+                var skipReason = !oc.OptionLiquid ? "Option illiquid / wide spread" : $"High IV ({oc.IvPercent:F1}%)";
+                return ("SKIP", optionSymbol!, "NFO", optionLtp, optSl, optTgt, skipReason);
+            }
             return ("OPTION", optionSymbol!, "NFO", optionLtp, optSl, optTgt, "Options Only mode selected.");
+        }
 
         // Auto-Select Best: check OI/Chg-OI confirmation, liquidity/spread, IV, time, and budget
         var timeOk = time < new TimeOnly(14, 30);
         var ivOk = oc.IvPercent <= 40m;
-        var isLiveOi = string.Equals(oc.Source, "nse-live", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(oc.Source, "upstox-live", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(oc.Source, "kite-live", StringComparison.OrdinalIgnoreCase);
         var oiOk = oc.BullishOiConfirmed || !isLiveOi;
         var spreadOk = oc.OptionLiquid || !isLiveOi;
         var budgetOk = optionLtp <= maxOrderVal;

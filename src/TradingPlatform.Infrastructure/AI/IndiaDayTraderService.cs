@@ -48,6 +48,40 @@ public class IndiaDayTraderService(
         return Directory.Exists(defaultPath) ? defaultPath : Path.Combine(AppContext.BaseDirectory, "india-day-trader-skill");
     }
 
+    private string[] LoadAllFoSymbols()
+    {
+        var foPath = Path.Combine(_skillsDirectory, "trader-in", "fo_list.txt");
+        if (File.Exists(foPath))
+        {
+            var syms = File.ReadAllLines(foPath)
+                .Select(l => l.Trim().ToUpperInvariant())
+                .Where(l => !string.IsNullOrWhiteSpace(l) && !l.StartsWith('#'))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            if (syms.Length > 0) return syms;
+        }
+        return [];
+    }
+
+    private static async Task<List<T>> RunBatchedChunksAsync<T>(
+        IReadOnlyList<string> symbols,
+        int chunkSize,
+        int maxConcurrency,
+        Func<string, Task<IReadOnlyList<T>>> runner,
+        CancellationToken ct)
+    {
+        var chunks = symbols.Chunk(chunkSize).Select(c => string.Join(",", c)).ToList();
+        using var sem = new SemaphoreSlim(maxConcurrency, maxConcurrency);
+        var tasks = chunks.Select(async chunk =>
+        {
+            await sem.WaitAsync(ct);
+            try { return await runner(chunk); }
+            finally { sem.Release(); }
+        });
+        var batches = await Task.WhenAll(tasks);
+        return batches.SelectMany(b => b).ToList();
+    }
+
     public async Task<PreMarketScanResponse> ScanPreMarket21EmaAsync(
         decimal minGain = 1.0m,
         decimal maxGain = 2.5m,
@@ -59,6 +93,26 @@ public class IndiaDayTraderService(
         bool allowMockFallback = true,
         string side = "BULLISH")
     {
+        if (string.IsNullOrWhiteSpace(symbols))
+        {
+            var allSyms = LoadAllFoSymbols();
+            if (allSyms.Length > 50)
+            {
+                var merged = await RunBatchedChunksAsync(
+                    allSyms, 50, 3,
+                    async chunk => (await ScanPreMarket21EmaAsync(minGain, maxGain, minVolume, chunk, ct, minPrice, foOnly, false, side)).Signals,
+                    ct);
+                merged = merged
+                    .OrderByDescending(s => s.Status is "ACTIVE_BUY_AT_21EMA" or "ACTIVE_PE_AT_21EMA")
+                    .ThenByDescending(s => s.NewsSentiment == "POSITIVE")
+                    .ToList();
+                return new PreMarketScanResponse(
+                    "Pre-Market F&O 21-EMA Pullback Options & Equity",
+                    minGain, maxGain, minVolume, allSyms.Length, merged.Count, merged,
+                    Side: string.Equals(side, "BEARISH", StringComparison.OrdinalIgnoreCase) ? "BEARISH" : "BULLISH");
+            }
+        }
+
         var normSide = string.Equals(side, "BEARISH", StringComparison.OrdinalIgnoreCase) ? "BEARISH" : "BULLISH";
         var optType = normSide == "BEARISH" ? "PE" : "CE";
         var scriptPath = Path.Combine(_skillsDirectory, "india-scanner", "premarket_ema21.py");
@@ -235,6 +289,19 @@ public class IndiaDayTraderService(
         CancellationToken ct = default,
         string side = "BULLISH")
     {
+        if (string.IsNullOrWhiteSpace(symbols))
+        {
+            var allSyms = LoadAllFoSymbols();
+            if (allSyms.Length > 50)
+            {
+                var merged = await RunBatchedChunksAsync(
+                    allSyms, 50, 3,
+                    chunk => ScanOrbBreakoutsAsync(chunk, minPrice, minTurnover, ct, side),
+                    ct);
+                return merged.OrderByDescending(h => h.Rsi).ToList();
+            }
+        }
+
         var normSide = string.Equals(side, "BEARISH", StringComparison.OrdinalIgnoreCase) ? "BEARISH" : "BULLISH";
         var optType = normSide == "BEARISH" ? "PE" : "CE";
         var scriptPath = Path.Combine(_skillsDirectory, "india-scanner", "orb_15m.py");
@@ -761,6 +828,19 @@ public class IndiaDayTraderService(
         var cacheKey = $"skills:liveq:{string.Join(",", cleanList)}";
         if (memoryCache.TryGetValue(cacheKey, out IReadOnlyDictionary<string, LiveMarketQuoteDto>? cached) && cached != null)
             return cached;
+
+        if (cleanList.Count > 50)
+        {
+            var mergedQuotes = await RunBatchedChunksAsync<LiveMarketQuoteDto>(
+                cleanList, 50, 3,
+                async chunk => (await GetLiveQuotesAsync(chunk.Split(','), ct)).Values.ToList(),
+                ct);
+            foreach (var q in mergedQuotes)
+                dict[q.Symbol] = q;
+            if (dict.Count > 0)
+                memoryCache.Set<IReadOnlyDictionary<string, LiveMarketQuoteDto>>(cacheKey, dict, TimeSpan.FromSeconds(20));
+            return dict;
+        }
 
         var scriptPath = Path.Combine(_skillsDirectory, "india-scanner", "live_quotes.py");
         var args = $"\"{scriptPath}\" --symbols \"{string.Join(",", cleanList)}\" --json";

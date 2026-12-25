@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 IST = timezone(timedelta(hours=5, minutes=30))
 
 
-def load_fo_universe(limit=50):
+def load_fo_universe(limit=0):
     candidates = [
         os.path.join(os.path.dirname(__file__), "..", "trader-in", "fo_list.txt"),
         os.path.join(os.getcwd(), "src", "india-day-trader-skill", "trader-in", "fo_list.txt"),
@@ -25,7 +25,7 @@ def load_fo_universe(limit=50):
             with open(path, "r", encoding="utf-8") as f:
                 syms = [line.strip().upper() for line in f if line.strip() and not line.startswith("#")]
             if syms:
-                return syms[:limit]
+                return syms[:limit] if limit and limit > 0 else syms
     return ["RELIANCE", "TCS", "INFY", "HDFCBANK", "ICICIBANK", "SBIN", "ABB", "LT", "AXISBANK", "BEL", "HAL"]
 
 
@@ -115,6 +115,17 @@ def scan_symbol_orb(args_tuple):
             prior_close = prior_bars[-1][4] if prior_bars else 0.0
             prev_close = float(meta.get("previousClose") or prior_close or meta.get("chartPreviousClose") or day_bars[0][1])
 
+        # First 5m candle vs PrevClose guard (5m ORB only): +0.27% to +1.2% (CE) / -0.27% to -1.2% (PE)
+        if prev_close > 0:
+            or_close = or_bars[-1][4]
+            or_gap_pct = (or_close - prev_close) / prev_close
+            if is_bearish:
+                if not (-0.012 <= or_gap_pct <= -0.0027):
+                    return None
+            else:
+                if not (0.0027 <= or_gap_pct <= 0.012):
+                    return None
+
         # Compute intraday VWAP from today's 5m bars
         tpv = sum(((b[2] + b[3] + b[4]) / 3.0) * b[5] for b in day_bars if b[5] > 0)
         tot_v = sum(b[5] for b in day_bars if b[5] > 0)
@@ -127,7 +138,7 @@ def scan_symbol_orb(args_tuple):
         candle_range = max(t_high - t_low, 0.0)
         non_zero_vols = [b[5] for b in day_bars[-15:] if b[5] > 0]
         avg_5m_vol = (sum(non_zero_vols) / len(non_zero_vols)) if non_zero_vols else 0.0
-        vol_surge_ok = avg_5m_vol <= 0 or t_vol >= (avg_5m_vol * 1.5)
+        vol_surge_ok = avg_5m_vol <= 0 or t_vol >= (avg_5m_vol * 1.1)
 
         all_closes = [b[4] for b in bars[-40:]]
         rsi = compute_rsi(all_closes, 14)
@@ -140,9 +151,6 @@ def scan_symbol_orb(args_tuple):
                 return None
             if ext_pct < 0.001 or ext_pct > 0.008:
                 return None
-            # Bearish RSI sweet spot (32-45): avoid oversold bounce (< 32)
-            if rsi < 32.0 or rsi > 45.0:
-                return None
         else:
             upper_wick_ok = candle_range <= 0.0 or ((t_high - t_close) <= 0.35 * candle_range)
             ext_pct = ((price - or_high) / or_high) if or_high > 0 else 0.0
@@ -150,9 +158,6 @@ def scan_symbol_orb(args_tuple):
             if not (t_close > t_open and t_close > or_high and price > or_high and price > prev_close and upper_wick_ok and vol_surge_ok and vwap_ok):
                 return None
             if ext_pct < 0.001 or ext_pct > 0.008:
-                return None
-            # Sweet spot RSI (55-68): avoid exhausted overbought spikes (> 68)
-            if rsi < 55.0 or rsi > 68.0:
                 return None
 
         # Best-value ATM Option pricing
@@ -228,7 +233,7 @@ def main():
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
 
-    syms = [s.strip().upper() for s in args.symbols.split(",") if s.strip()] if args.symbols else load_fo_universe(limit=50)
+    syms = [s.strip().upper() for s in args.symbols.split(",") if s.strip()] if args.symbols else load_fo_universe(limit=0)
     hits = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
         for res in pool.map(scan_symbol_orb, [(s, args.min_price, args.min_turnover, args.range_minutes, args.side) for s in syms]):

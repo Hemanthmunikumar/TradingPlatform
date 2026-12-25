@@ -25,7 +25,7 @@ NEGATIVE_NEWS_KW = (
 )
 
 
-def load_fo_universe(limit: int = 40) -> list[str]:
+def load_fo_universe(limit: int = 0) -> list[str]:
     """Loads F&O symbols from trader-in/fo_list.txt if present."""
     candidates = [
         os.path.join(os.path.dirname(__file__), "..", "trader-in", "fo_list.txt"),
@@ -42,7 +42,7 @@ def load_fo_universe(limit: int = 40) -> list[str]:
                     if s and not s.startswith("#"):
                         syms.append(s)
             if syms:
-                return syms[:limit]
+                return syms[:limit] if limit > 0 else syms
 
     return [
         "RELIANCE", "TCS", "INFY", "HDFCBANK", "ICICIBANK", "TATAMOTORS", "SBIN",
@@ -296,7 +296,7 @@ def main():
     parser.add_argument("--no-mock-fallback", dest="mock_fallback", action="store_false", help="Disable mock fallback (strict live mode)")
 
     args = parser.parse_args()
-    fo_universe = load_fo_universe(limit=60)
+    fo_universe = load_fo_universe(limit=0)
     if args.symbols:
         requested = [s.strip().upper() for s in args.symbols.split(",") if s.strip()]
         target_symbols = [s for s in requested if not args.fo_only or s in set(fo_universe)] or requested
