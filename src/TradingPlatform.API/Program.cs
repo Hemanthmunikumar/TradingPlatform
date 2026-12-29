@@ -72,7 +72,7 @@ try
         });
     builder.Services.AddEndpointsApiExplorer();
     builder.Services.AddHealthChecks();
-    builder.Services.AddHostedService<ApprovalTimeoutHostedService>();
+    // Approval timeout sweeping is owned exclusively by TradingPlatform.Worker (ApprovalTimeoutProcessor) to prevent duplicate order execution.
     builder.Services.AddHostedService<MarketMonitorHostedService>();
 
     // SignalR Real-Time Hub & Notification Service

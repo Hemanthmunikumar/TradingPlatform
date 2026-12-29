@@ -1363,7 +1363,7 @@ public class IndiaDayTraderService(
             var hasWall = isPut
                 ? (putWall.HasValue && liveSpot > 0 && ((liveSpot - putWall.Value) / liveSpot) <= 0.006m && bestPeOi > bestCeOi * 1.8m && bestPeChg >= 0)
                 : (callWall.HasValue && liveSpot > 0 && ((callWall.Value - liveSpot) / liveSpot) <= 0.006m && bestCeOi > bestPeOi * 1.8m && bestCeChg >= 0);
-            var optionLiquid = atmCeOi >= 500 && atmCeVol >= 50 && (!atmCeSpreadPct.HasValue || atmCeSpreadPct.Value <= 2.5m);
+            var optionLiquid = atmCeOi >= 500 && atmCeVol >= 50 && atmCeSpreadPct.HasValue && atmCeSpreadPct.Value <= 2.5m;
 
             return baseDto with
             {
@@ -1591,7 +1591,7 @@ public class IndiaDayTraderService(
             decimal? chgOiPcr = totalCeChg > 0 ? Math.Round((decimal)totalPeChg / totalCeChg, 2) : null;
             var bullishOi = (totalPeChg > 0 && totalCeChg <= 0) || (totalPeChg > 0 && totalCeChg > 0 && totalPeChg >= totalCeChg);
             var hasWall = callWall.HasValue && spotPrice > 0 && ((callWall.Value - spotPrice) / spotPrice) <= 0.006m && bestCeOi > bestPeOi * 1.8m && bestCeChg >= 0;
-            var optionLiquid = atmCeOi >= 500 && atmCeVol >= 50 && (!atmCeSpreadPct.HasValue || atmCeSpreadPct.Value <= 2.5m);
+            var optionLiquid = atmCeOi >= 500 && atmCeVol >= 50 && atmCeSpreadPct.HasValue && atmCeSpreadPct.Value <= 2.5m;
 
             return baseDto with
             {

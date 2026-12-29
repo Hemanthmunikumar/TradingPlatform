@@ -96,7 +96,7 @@ def scan_symbol_orb(args_tuple):
         or_bars = [b for b in day_bars if (b[0].hour == 9 and 15 <= b[0].minute < or_end_min)]
         post_or_bars = [b for b in day_bars if (b[0].hour > 9 or (b[0].hour == 9 and b[0].minute >= or_end_min))]
 
-        if not or_bars or not post_or_bars:
+        if not or_bars or len(post_or_bars) < 2:
             return None
 
         or_high = max(b[2] for b in or_bars)
@@ -115,15 +115,19 @@ def scan_symbol_orb(args_tuple):
             prior_close = prior_bars[-1][4] if prior_bars else 0.0
             prev_close = float(meta.get("previousClose") or prior_close or meta.get("chartPreviousClose") or day_bars[0][1])
 
-        # First 5m candle vs PrevClose guard (5m ORB only): +0.27% to +1.2% (CE) / -0.27% to -1.2% (PE)
+        # Separate overnight Opening Gap vs First-5m Momentum (5m ORB only)
         if prev_close > 0:
+            or_open = or_bars[0][1]
             or_close = or_bars[-1][4]
-            or_gap_pct = (or_close - prev_close) / prev_close
+            opening_gap_pct = (or_open - prev_close) / prev_close
+            opening_momentum_pct = (or_close - prev_close) / prev_close
+            if abs(opening_gap_pct) > 0.02:
+                return None
             if is_bearish:
-                if not (-0.012 <= or_gap_pct <= -0.0027):
+                if not (-0.012 <= opening_momentum_pct <= -0.0027):
                     return None
             else:
-                if not (0.0027 <= or_gap_pct <= 0.012):
+                if not (0.0027 <= opening_momentum_pct <= 0.012):
                     return None
 
         # Compute intraday VWAP from today's 5m bars
@@ -131,8 +135,8 @@ def scan_symbol_orb(args_tuple):
         tot_v = sum(b[5] for b in day_bars if b[5] > 0)
         vwap = (tpv / tot_v) if tot_v > 0 else 0.0
 
-        # Use the latest COMPLETED 5m candle (avoid unclosed bar repainting)
-        trigger_bar = post_or_bars[-2] if len(post_or_bars) >= 2 else post_or_bars[-1]
+        # Always use the latest COMPLETED 5m candle (never repaint on unclosed bar)
+        trigger_bar = post_or_bars[-2]
         t_open, t_high, t_low, t_close, t_vol = trigger_bar[1], trigger_bar[2], trigger_bar[3], trigger_bar[4], trigger_bar[5]
 
         candle_range = max(t_high - t_low, 0.0)

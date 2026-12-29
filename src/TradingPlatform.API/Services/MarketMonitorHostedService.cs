@@ -207,15 +207,18 @@ public class MarketMonitorHostedService(
                 if (activeAccount == null || (activeAccount.Configuration?.KillSwitchActive ?? false))
                     continue;
 
-                // Optional Time-of-Day Momentum Window Gate (09:30-11:15 & 13:30-14:00 IST)
+                // Strategy eligibility windows (global session is 09:15-15:25 IST; each strategy has its own window)
                 var timeWindowEnabled = activeAccount.Configuration?.IntradayTimeWindowEnabled ?? true;
-                if (timeWindowEnabled)
-                {
-                    var inMorning = time >= new TimeOnly(9, 30) && time <= new TimeOnly(11, 15);
-                    var inAfternoon = time >= new TimeOnly(13, 30) && time <= new TimeOnly(14, 0);
-                    if (!inMorning && !inAfternoon)
-                        continue;
-                }
+                var inEma21Window = !timeWindowEnabled
+                    || (time >= new TimeOnly(9, 30) && time <= new TimeOnly(11, 15))
+                    || (time >= new TimeOnly(13, 30) && time <= new TimeOnly(14, 0));
+                var inOrbWindow = !timeWindowEnabled
+                    ? (time >= new TimeOnly(9, 20) && time <= new TimeOnly(11, 30))
+                    : (time >= new TimeOnly(9, 20) && time <= new TimeOnly(11, 15));
+                var inStrongBuyWindow = !timeWindowEnabled
+                    ? (time >= new TimeOnly(9, 25) && time <= new TimeOnly(14, 45))
+                    : ((time >= new TimeOnly(9, 30) && time <= new TimeOnly(11, 15))
+                        || (time >= new TimeOnly(13, 30) && time <= new TimeOnly(14, 30)));
 
                 // Always-on NIFTY 50 Market-Regime Gate for Intraday longs
                 var niftyRegime = await scanner.GetNiftyRegimeAsync(stoppingToken);
@@ -265,6 +268,8 @@ public class MarketMonitorHostedService(
                 var monitorTodayStartUtc = TimeZoneInfo.ConvertTimeToUtc(istNow.Date, IstZone);
 
                 var allowMock = activeAccount.TradingMode != TradingMode.Live;
+                if (inEma21Window)
+                {
                 var scan = await scanner.ScanPreMarket21EmaAsync(1.0m, 2.5m, minVol, null, stoppingToken, minPrice, foOnly, allowMock, scanSide);
 
                 // Stage A: READY_AT_21EMA / READY_BEAR_AT_21EMA (watch/alert only + enroll into 2.5s Tier-2 Hot Watchlist)
@@ -363,11 +368,12 @@ public class MarketMonitorHostedService(
                         : rawTgt;
 
                     var modeToUse = isBearish ? "Option" : (activeAccount.Configuration?.IntradayInstrumentMode ?? "Auto");
+                    var optLotSize = await scanner.GetOptionLotSizeAsync(sig.Symbol, stoppingToken);
                     var pick = SelectBestInstrument(
                         modeToUse,
                         time, activeAccount.Configuration?.IntradayMaxOrderValue ?? 40000m,
                         sig.Symbol, sig.SpotPrice, slPrice, tgtPrice,
-                        sig.OptionSymbol, oc.OptionLtp ?? sig.OptionLtp, sig.OptionStopLoss, sig.OptionTarget, oc);
+                        sig.OptionSymbol, oc.OptionLtp ?? sig.OptionLtp, sig.OptionStopLoss, sig.OptionTarget, oc, optLotSize);
                     if (pick.Label == "SKIP")
                     {
                         logger.LogInformation("MarketMonitor skipped {Symbol} ({OptType}): {Reason}", sig.Symbol, optType, pick.Why);
@@ -408,9 +414,10 @@ public class MarketMonitorHostedService(
                             stoppingToken);
                     }
                 }
+                }
 
-                // 5-min ORB Breakouts/Breakdowns between 09:25 and 11:30 IST
-                if (time >= new TimeOnly(9, 25) && time <= new TimeOnly(11, 30))
+                // 5-min ORB Breakouts/Breakdowns (09:20 - 11:15 IST when window enabled)
+                if (inOrbWindow)
                 {
                     var orbHits = await scanner.ScanOrbBreakoutsAsync(null, (int)Math.Max(20, minPrice), 50000000, stoppingToken, scanSide);
                     foreach (var hit in orbHits.Where(h => !h.NearUpperCircuit && h.Setups.Count > 0))
@@ -450,11 +457,12 @@ public class MarketMonitorHostedService(
                             : rawTgt;
 
                         var modeToUse = isBearish ? "Option" : (activeAccount.Configuration?.IntradayInstrumentMode ?? "Auto");
+                        var optLotSize = await scanner.GetOptionLotSizeAsync(hit.Symbol, stoppingToken);
                         var pick = SelectBestInstrument(
                             modeToUse,
                             time, activeAccount.Configuration?.IntradayMaxOrderValue ?? 40000m,
                             hit.Symbol, hit.Price, slPrice, tgtPrice,
-                            hit.OptionSymbol, oc.OptionLtp ?? hit.OptionLtp ?? 0m, hit.OptionStopLoss ?? 0m, hit.OptionTarget ?? 0m, oc);
+                            hit.OptionSymbol, oc.OptionLtp ?? hit.OptionLtp ?? 0m, hit.OptionStopLoss ?? 0m, hit.OptionTarget ?? 0m, oc, optLotSize);
                         if (pick.Label == "SKIP")
                         {
                             logger.LogInformation("MarketMonitor 5m ORB skipped {Symbol} ({OptType}): {Reason}", hit.Symbol, optType, pick.Why);
@@ -499,8 +507,8 @@ public class MarketMonitorHostedService(
                     }
                 }
 
-                // AI Strong Buy Background Scan (every 10-min bucket between 09:25 and 14:45 IST across F&O universe)
-                if (time >= new TimeOnly(9, 25) && time <= new TimeOnly(14, 45))
+                // AI Strong Buy Background Scan (every 10-min bucket inside StrongBuy window across F&O universe)
+                if (inStrongBuyWindow)
                 {
                     var sbSlot = $"{today:yyyyMMdd}:SB_SLOT:{istNow.Hour:D2}{istNow.Minute / 10}";
                     if (_alertedToday.Add(sbSlot))
@@ -616,8 +624,10 @@ public class MarketMonitorHostedService(
             await Task.Delay(sleep, stoppingToken);
 
             var istNow = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, IstZone);
+            var istDate = DateOnly.FromDateTime(istNow);
             var time = TimeOnly.FromDateTime(istNow);
             if (istNow.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday
+                || IsNseHoliday(istDate)
                 || time < new TimeOnly(9, 15)
                 || time > new TimeOnly(15, 20)
                 || _hotWatchlist.Count == 0)
@@ -689,6 +699,13 @@ public class MarketMonitorHostedService(
                 if (activeAccount == null || activeAccount.Configuration?.KillSwitchActive == true)
                     continue;
 
+                var hwTimeWindowEnabled = activeAccount.Configuration?.IntradayTimeWindowEnabled ?? true;
+                var hwInWindow = !hwTimeWindowEnabled
+                    || (time >= new TimeOnly(9, 30) && time <= new TimeOnly(11, 15))
+                    || (time >= new TimeOnly(13, 30) && time <= new TimeOnly(14, 0));
+                if (!hwInWindow)
+                    continue;
+
                 var today = DateOnly.FromDateTime(istNow);
                 var monitorTodayStartUtc = TimeZoneInfo.ConvertTimeToUtc(istNow.Date, IstZone);
                 var duration = activeAccount.Configuration?.ApprovalDurationSeconds > 0
@@ -748,11 +765,12 @@ public class MarketMonitorHostedService(
                     var matchedOptSym = !string.IsNullOrEmpty(strikeStr) ? $"{item.Symbol}{expiryTag}{strikeStr}{item.OptionType}" : item.OptionSymbol;
 
                     var modeToUse = isPut ? "Option" : (activeAccount.Configuration?.IntradayInstrumentMode ?? "Auto");
+                    var optLotSize = await scanner.GetOptionLotSizeAsync(item.Symbol, stoppingToken);
                     var pick = SelectBestInstrument(
                         modeToUse,
                         time, activeAccount.Configuration?.IntradayMaxOrderValue ?? 40000m,
                         item.Symbol, ltp, slPrice, tgtPrice,
-                        matchedOptSym, liveOptLtp, 0m, 0m, oc);
+                        matchedOptSym, liveOptLtp, 0m, 0m, oc, optLotSize);
                     if (pick.Label == "SKIP")
                     {
                         logger.LogInformation("HotWatch skipped {Symbol} ({OptType}): {Reason}", item.Symbol, item.OptionType, pick.Why);
@@ -802,11 +820,17 @@ public class MarketMonitorHostedService(
     }
 
     private static bool IsNseHoliday(DateOnly d) =>
-        (d.Month == 12 && d.Day == 25) // Christmas
-        || (d.Month == 1 && d.Day == 26) // Republic Day
-        || (d.Month == 5 && d.Day == 1) // Maharashtra Day
-        || (d.Month == 8 && d.Day == 15) // Independence Day
-        || (d.Month == 10 && d.Day == 2); // Gandhi Jayanti
+        // Official NSE Equity/Derivatives weekday holidays (2026+)
+        (d.Month == 1 && (d.Day == 15 || d.Day == 26))
+        || (d.Month == 3 && (d.Day == 3 || d.Day == 26 || d.Day == 31))
+        || (d.Month == 4 && (d.Day == 3 || d.Day == 14))
+        || (d.Month == 5 && (d.Day == 1 || d.Day == 28))
+        || (d.Month == 6 && d.Day == 26)
+        || (d.Month == 8 && d.Day == 15)
+        || (d.Month == 9 && d.Day == 14)
+        || (d.Month == 10 && (d.Day == 2 || d.Day == 20))
+        || (d.Month == 11 && (d.Day == 10 || d.Day == 24))
+        || (d.Month == 12 && d.Day == 25);
 
     private static string[] LoadFoUniverse(int limit)
     {
@@ -887,7 +911,8 @@ public class MarketMonitorHostedService(
         decimal optionLtp,
         decimal optionSl,
         decimal optionTgt,
-        OptionChainGreeksDto oc)
+        OptionChainGreeksDto oc,
+        int optionLotSize = 1)
     {
         var hasOption = !string.IsNullOrWhiteSpace(optionSymbol) && optionLtp > 0;
         var normMode = (mode ?? "Auto").Trim();
@@ -913,12 +938,13 @@ public class MarketMonitorHostedService(
             return ("OPTION", optionSymbol!, "NFO", optionLtp, optSl, optTgt, "Options Only mode selected.");
         }
 
-        // Auto-Select Best: check OI/Chg-OI confirmation, liquidity/spread, IV, time, and budget
+        // Auto-Select Best: check OI/Chg-OI confirmation, liquidity/spread, IV, time, and lot-level budget
         var timeOk = time < new TimeOnly(14, 30);
         var ivOk = oc.IvPercent <= 40m;
         var oiOk = oc.BullishOiConfirmed || !isLiveOi;
         var spreadOk = oc.OptionLiquid || !isLiveOi;
-        var budgetOk = optionLtp <= maxOrderVal;
+        var lotCost = optionLtp * Math.Max(1, optionLotSize);
+        var budgetOk = lotCost <= maxOrderVal;
 
         if (timeOk && ivOk && oiOk && spreadOk && budgetOk && oc.Delta >= 0.42m && oc.Delta <= 0.65m)
             return ("OPTION", optionSymbol!, "NFO", optionLtp, optSl, optTgt,
@@ -955,13 +981,13 @@ public class MarketMonitorHostedService(
         if (!enabled)
             return (false, $"ℹ️ Alert Only — {strategyTag} auto-orders are disabled in Risk & Strategy.");
 
-        // Never double-order the same underlying stock/option on the same day
+        // Never double-order the same underlying stock/option while an approval is Pending or Approved today
         var alreadyPendingOrActive = await db.PendingTradeApprovals.AnyAsync(
             p => p.TradingAccountId == account.Id
                  && p.TradingMode == account.TradingMode
                  && p.CreatedAtUtc >= todayStartUtc
-                 && p.Status != ApprovalStatus.Rejected
-                 && (p.Symbol == underlyingSymbol || p.Symbol == symbol || p.Symbol.StartsWith(underlyingSymbol)),
+                 && (p.Status == ApprovalStatus.Pending || p.Status == ApprovalStatus.Approved)
+                 && (p.Symbol == underlyingSymbol || p.Symbol == symbol || p.Symbol.StartsWith(underlyingSymbol + "2")),
             ct);
         if (alreadyPendingOrActive)
             return (false, $"ℹ️ Alert Only — Active/existing order already exists for {underlyingSymbol} today.");
@@ -1030,14 +1056,22 @@ public class MarketMonitorHostedService(
             var riskPerLot = riskPerShare * lotSize;
             var lotsByValue = (int)Math.Floor(maxOrderVal / Math.Max(1m, lotCost));
             var lotsByRisk = (int)Math.Floor(maxRiskAmt / Math.Max(1m, riskPerLot));
-            var lots = Math.Max(1, Math.Min(lotsByValue, lotsByRisk));
+            var lots = Math.Min(lotsByValue, lotsByRisk);
+            if (lots < 1)
+            {
+                return (false, $"ℹ️ Alert Only — 1 lot of {symbol} (cost ₹{lotCost:N0}, risk ₹{riskPerLot:N0}) exceeds max order value (₹{maxOrderVal:N0}) or risk budget (₹{maxRiskAmt:N0}).");
+            }
             qty = lots * lotSize;
         }
         else
         {
             var qtyByValue = (int)Math.Floor(maxOrderVal / Math.Max(1m, entryPrice));
             var qtyByRisk = (int)Math.Floor(maxRiskAmt / riskPerShare);
-            qty = Math.Max(1, Math.Min(qtyByValue, qtyByRisk));
+            qty = Math.Min(qtyByValue, qtyByRisk);
+            if (qty < 1)
+            {
+                return (false, $"ℹ️ Alert Only — 1 share of {symbol} (₹{entryPrice:N0}) exceeds max order value (₹{maxOrderVal:N0}) or risk budget (₹{maxRiskAmt:N0}).");
+            }
         }
 
         await approvals.CreateApprovalAsync(new CreateTradeApprovalRequest(

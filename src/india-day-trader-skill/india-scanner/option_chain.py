@@ -204,7 +204,7 @@ def analyze(symbol, spot_override=0.0):
         source == "nse-live"
         and atm_ce_oi >= 500
         and atm_ce_vol >= 50
-        and (atm_ce_spread_pct is None or atm_ce_spread_pct <= 2.5)
+        and atm_ce_spread_pct is not None and atm_ce_spread_pct <= 2.5
     )
     return {
         "symbol": symbol,

@@ -155,10 +155,17 @@ public class RiskValidationService(
             failures.Add(new RiskValidationFailureDto("RISK_012_ORDER_VALUE_LIMIT", $"Order value ₹{orderValue:N2} exceeds maximum allowed single order value ₹{config.MaxOrderValue:N2}.", "Error"));
         }
 
-        // 14. Max Capital Allocation
-        if (isBuy && (orderValue > config.MaxCapitalAllocation))
+        // 14. Max Capital Allocation (existing open exposure + new order)
+        if (isBuy)
         {
-            failures.Add(new RiskValidationFailureDto("RISK_013_CAPITAL_ALLOCATION_LIMIT", $"Order value ₹{orderValue:N2} exceeds total allocated capital ₹{config.MaxCapitalAllocation:N2}.", "Error"));
+            var openCapitalDeployed = await dbContext.Positions
+                .AsNoTracking()
+                .Where(p => p.TradingAccountId == account.Id && p.IsOpen && p.Quantity > 0)
+                .SumAsync(p => p.Quantity * p.AverageBuyPrice, ct);
+            if (openCapitalDeployed + orderValue > config.MaxCapitalAllocation)
+            {
+                failures.Add(new RiskValidationFailureDto("RISK_013_CAPITAL_ALLOCATION_LIMIT", $"Total deployed capital ₹{openCapitalDeployed + orderValue:N2} exceeds total allocated capital ₹{config.MaxCapitalAllocation:N2}.", "Error"));
+            }
         }
 
         // 15. Sufficient Available Funds / Margin
@@ -223,20 +230,35 @@ public class RiskValidationService(
             failures.Add(new RiskValidationFailureDto("RISK_018_DUPLICATE_ORDER", $"Duplicate order detected for {request.Symbol} within the last {DuplicateWindow.TotalSeconds} seconds.", "Error"));
         }
 
-        // 20. Price Reasonableness Check (deviation from current LTP > 5%)
+        // 20. Price Reasonableness & Quote Freshness Check
         try
         {
             var quote = await marketDataService.GetQuoteAsync(request.Symbol, instrument?.Exchange ?? "NSE", ct);
             if (quote.LastPrice > 0)
             {
+                if (account.TradingMode == TradingMode.Live && (DateTime.UtcNow - quote.LastUpdatedUtc) > TimeSpan.FromSeconds(15))
+                {
+                    failures.Add(new RiskValidationFailureDto("RISK_020_STALE_QUOTE", $"Live quote for {request.Symbol} is stale (last updated {quote.LastUpdatedUtc:HH:mm:ss} UTC).", "Error"));
+                }
+
                 decimal priceDeviation = Math.Abs(request.Price - quote.LastPrice) / quote.LastPrice;
                 if (priceDeviation > 0.05m)
                 {
                     failures.Add(new RiskValidationFailureDto("RISK_019_PRICE_DEVIATION", $"Order price ₹{request.Price:N2} deviates by {priceDeviation * 100:F1}% from current LTP ₹{quote.LastPrice:N2} (> 5% threshold).", "Error"));
                 }
             }
+            else if (account.TradingMode == TradingMode.Live)
+            {
+                failures.Add(new RiskValidationFailureDto("RISK_020_STALE_QUOTE", $"Live quote unavailable for {request.Symbol}.", "Error"));
+            }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            if (account.TradingMode == TradingMode.Live)
+            {
+                failures.Add(new RiskValidationFailureDto("RISK_020_STALE_QUOTE", $"Failed to verify live quote freshness for {request.Symbol}: {ex.Message}", "Error"));
+            }
+        }
 
         bool isApproved = failures.Count == 0;
 

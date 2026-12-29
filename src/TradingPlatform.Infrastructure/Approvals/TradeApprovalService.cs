@@ -108,6 +108,16 @@ public class TradeApprovalService(
             return new ApprovalDecisionResultDto(false, $"Approval has already been resolved as '{approval.Status}'.", approval.Status.ToString(), DateTime.UtcNow);
         }
 
+        if (DateTime.UtcNow > approval.ApprovalDeadlineUtc)
+        {
+            approval.Status = ApprovalStatus.Expired;
+            approval.DecidedAtUtc = DateTime.UtcNow;
+            approval.DecisionReason = "Approval window has expired before manual accept.";
+            await dbContext.SaveChangesAsync(ct);
+            await notificationService.PublishApprovalDecisionAsync(approval.Id, "Expired", approval.DecisionReason, ct);
+            return new ApprovalDecisionResultDto(false, approval.DecisionReason, "Expired", DateTime.UtcNow);
+        }
+
         var instrument = await dbContext.Instruments
             .FirstOrDefaultAsync(i => i.TradingSymbol == approval.Symbol, ct);
 
@@ -126,11 +136,41 @@ public class TradeApprovalService(
             await dbContext.SaveChangesAsync(ct);
         }
 
-        // Manual Accept skips disabled auto-execution / risk schedule / strategy toggle configurations
+        var riskRequest = new OrderRiskEvaluationRequest(
+            TradingAccountId: approval.TradingAccountId,
+            InstrumentId: instrument.Id,
+            Symbol: approval.Symbol,
+            Side: "Buy",
+            OrderType: "Market",
+            ProductType: "MIS",
+            Quantity: approval.Quantity,
+            Price: approval.IndicativePrice,
+            StopLoss: approval.StopLoss,
+            Target: approval.Target
+        );
+
+        var riskResult = await riskService.ValidateOrderAsync(riskRequest, ct);
+        if (!riskResult.IsApproved)
+        {
+            approval.Status = ApprovalStatus.Rejected;
+            approval.DecidedAtUtc = DateTime.UtcNow;
+            approval.DecidedByUserId = decidedByUserId ?? approval.UserId;
+            approval.DecisionReason = $"Risk validation failed on manual accept: {string.Join("; ", riskResult.Failures.Select(f => f.Message))}";
+            await dbContext.SaveChangesAsync(ct);
+            await notificationService.PublishApprovalDecisionAsync(approval.Id, "Rejected", approval.DecisionReason, ct);
+            return new ApprovalDecisionResultDto(false, approval.DecisionReason, "Rejected", DateTime.UtcNow);
+        }
+
+        if (await dbContext.TradingOrders.AnyAsync(o => o.PendingTradeApprovalId == approval.Id, ct))
+        {
+            return new ApprovalDecisionResultDto(false, "An order has already been created for this approval.", "Duplicate", DateTime.UtcNow);
+        }
+
+        // Manual Accept skips disabled auto-execution / strategy toggle configurations after passing hard risk gates
         approval.Status = ApprovalStatus.Approved;
         approval.DecidedAtUtc = DateTime.UtcNow;
         approval.DecidedByUserId = decidedByUserId ?? approval.UserId;
-        approval.DecisionReason = reason ?? "Manually accepted by user (skipped disabled config gates)";
+        approval.DecisionReason = reason ?? "Manually accepted by user (risk validated)";
 
         var orderRequest = new CreateOrderRequest(
             TradingAccountId: approval.TradingAccountId,
@@ -272,6 +312,9 @@ public class TradeApprovalService(
         int processed = 0;
         foreach (var approval in expiredApprovals)
         {
+            if (await dbContext.TradingOrders.AnyAsync(o => o.PendingTradeApprovalId == approval.Id, ct))
+                continue;
+
             var account = approval.TradingAccount;
             var autoExecute = account?.Configuration?.AutoExecuteOnTimeout ?? false;
 
@@ -283,6 +326,19 @@ public class TradeApprovalService(
                 await notificationService.PublishApprovalDecisionAsync(approval.Id, "Expired", approval.DecisionReason, ct);
                 processed++;
                 continue;
+            }
+
+            // Atomically claim on relational DB to guarantee single-execution even if multiple workers race
+            if (dbContext.Database.IsRelational())
+            {
+                var claimed = await dbContext.PendingTradeApprovals
+                    .Where(p => p.Id == approval.Id && p.Status == ApprovalStatus.Pending)
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(p => p.Status, ApprovalStatus.Approved)
+                        .SetProperty(p => p.DecidedAtUtc, DateTime.UtcNow)
+                        .SetProperty(p => p.DecisionReason, "Claimed for timeout auto-execution"), ct);
+                if (claimed == 0)
+                    continue;
             }
 
             // Auto-execute enabled: Pre-submission risk re-validation
