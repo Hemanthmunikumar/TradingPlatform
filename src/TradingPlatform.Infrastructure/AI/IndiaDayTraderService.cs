@@ -99,7 +99,7 @@ public class IndiaDayTraderService(
             if (allSyms.Length > 50)
             {
                 var merged = await RunBatchedChunksAsync(
-                    allSyms, 50, 3,
+                    allSyms, 50, 1,
                     async chunk => (await ScanPreMarket21EmaAsync(minGain, maxGain, minVolume, chunk, ct, minPrice, foOnly, false, side)).Signals,
                     ct);
                 merged = merged
@@ -295,7 +295,7 @@ public class IndiaDayTraderService(
             if (allSyms.Length > 50)
             {
                 var merged = await RunBatchedChunksAsync(
-                    allSyms, 50, 3,
+                    allSyms, 50, 1,
                     chunk => ScanOrbBreakoutsAsync(chunk, minPrice, minTurnover, ct, side),
                     ct);
                 return merged.OrderByDescending(h => h.Rsi).ToList();
@@ -832,7 +832,7 @@ public class IndiaDayTraderService(
         if (cleanList.Count > 50)
         {
             var mergedQuotes = await RunBatchedChunksAsync<LiveMarketQuoteDto>(
-                cleanList, 50, 3,
+                cleanList, 50, 1,
                 async chunk => (await GetLiveQuotesAsync(chunk.Split(','), ct)).Values.ToList(),
                 ct);
             foreach (var q in mergedQuotes)
