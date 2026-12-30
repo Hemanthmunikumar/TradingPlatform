@@ -224,7 +224,13 @@ public class MarketMonitorHostedService(
                 var niftyRegime = await scanner.GetNiftyRegimeAsync(stoppingToken);
                 if (time >= new TimeOnly(9, 20) && niftyRegime.Price > 0)
                 {
-                    var niftyIstDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(niftyRegime.Timestamp, IstZone));
+                    var niftyUtc = niftyRegime.Timestamp.Kind switch
+                    {
+                        DateTimeKind.Utc => niftyRegime.Timestamp,
+                        DateTimeKind.Local => niftyRegime.Timestamp.ToUniversalTime(),
+                        _ => DateTime.SpecifyKind(niftyRegime.Timestamp, DateTimeKind.Utc)
+                    };
+                    var niftyIstDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(niftyUtc, IstZone));
                     if (niftyIstDate < today)
                     {
                         if (_alertedToday.Add($"HOLIDAY:{today:yyyyMMdd}"))
